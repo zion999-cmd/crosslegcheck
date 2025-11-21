@@ -62,7 +62,7 @@ python serial_sensor_reader.py --help
 ```
 
 #### 采集参数
-- **端口**: `/dev/cu.usbserial-14220`
+- **端口**: `/dev/cu.usbserial-14230`
 - **波特率**: `115200`
 - **数据格式**: `8N1`
 - **帧长度**: `515字节` (3字节头 + 512字节数据)
@@ -138,7 +138,7 @@ python real_time_detector.py full
 ls /dev/cu.usb*
 
 # 检查串口权限
-sudo chmod 666 /dev/cu.usbserial-14220
+sudo chmod 666 /dev/cu.usbserial-14230
 ```
 
 #### 2. 模型加载失败

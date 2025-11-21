@@ -27,7 +27,7 @@ except ImportError:
 class TwelveSensorRealTimeDetector:
     """12传感器实时坐姿检测器"""
     
-    def __init__(self, port='/dev/cu.usbserial-14220', baudrate=115200, infinite_mode=True):
+    def __init__(self, port='/dev/cu.usbserial-14230', baudrate=115200, infinite_mode=True):
         """初始化检测器"""
         self.port = port
         self.baudrate = baudrate
@@ -87,6 +87,49 @@ class TwelveSensorRealTimeDetector:
             print(f"❌ 模型加载失败: {e}")
             print("请确保已运行 create_12_sensor_model.py 生成模型")
             raise
+
+    def _parse_csv12_from_raw(self, raw_data):
+        """
+        尝试从原始字节或字符串中解析出逗号分隔的12个传感器帧。
+        支持多帧拼接，例如: "v1,v2,...,v12;v1,v2,...,v12;"
+        返回值: list，每项为长度为12的 int 列表
+        """
+        frames = []
+
+        # 将 bytes/bytearray 转为文本
+        if isinstance(raw_data, (bytes, bytearray)):
+            text = raw_data.decode('utf-8', errors='ignore')
+        else:
+            text = str(raw_data)
+
+        # 以分号分割可能的帧
+        parts = [p.strip() for p in text.split(';') if p.strip()]
+
+        for part in parts:
+            # 忽略非逗号分隔的片段
+            if ',' not in part:
+                continue
+
+            # 拆分并尝试解析为整数（允许浮点数形式但取整）
+            tokens = [t.strip() for t in part.split(',') if t.strip() != '']
+            if len(tokens) != 12:
+                # 如果不是12个值，跳过
+                continue
+
+            try:
+                nums = [int(float(t)) for t in tokens]
+                frames.append(nums)
+            except Exception:
+                # 宽松匹配数字（如有噪音字符）
+                import re
+                nums = re.findall(r'-?\d+', part)
+                if len(nums) == 12:
+                    frames.append([int(n) for n in nums])
+                else:
+                    # 无法解析为12个数，跳过
+                    continue
+
+        return frames
     
     def extract_12_sensor_data(self, full_sensor_data):
         """从256传感器数据中提取12个关键传感器数据"""
@@ -239,24 +282,36 @@ class TwelveSensorRealTimeDetector:
             try:
                 # 连续读取数据
                 raw_data = self.sensor_reader.read_raw_data(512)
-                
+
                 if raw_data:
-                    # 解析数据帧
-                    frames = self.sensor_reader.parse_hex_data(raw_data)
+                    # 解析数据帧（优先使用现有的 hex/二进制解析）
+                    frames = []
+                    try:
+                        frames = self.sensor_reader.parse_hex_data(raw_data) or []
+                    except Exception:
+                        frames = []
+
+                    # 如果未解析出 frame，再尝试按新格式解析：逗号分隔的12个数，以分号结束，例如 "0,0,0,...;"
+                    if not frames:
+                        try:
+                            frames = self._parse_csv12_from_raw(raw_data)
+                        except Exception:
+                            frames = []
+
                     if frames:
                         last_data_time = time.time()
                         reconnect_count = 0  # 重置重连计数
-                        
+
                         for frame in frames:
                             if self.stop_event.is_set():
                                 break
-                                
+
                             sample_count += 1
-                            
-                            if len(frame) == 256:
-                                # 提取12个关键传感器数据
+
+                            # 如果 frame 长度为256，按原流程提取12个关键传感器
+                            if isinstance(frame, (list, tuple, np.ndarray)) and len(frame) == 256:
                                 key_sensor_data = self.extract_12_sensor_data(frame)
-                                
+
                                 if not self.data_queue.full():
                                     self.data_queue.put({
                                         'timestamp': time.time(),
@@ -266,8 +321,29 @@ class TwelveSensorRealTimeDetector:
                                     })
                                 else:
                                     print("⚠️  数据队列已满，跳过数据")
+
+                            # 如果 frame 长度为12，直接作为12传感器数据使用（来自新CSV格式）
+                            elif isinstance(frame, (list, tuple, np.ndarray)) and len(frame) == 12:
+                                # 确保为 numpy 数组并为整型
+                                key_sensor_data = np.array(frame, dtype=int)
+
+                                if not self.data_queue.full():
+                                    self.data_queue.put({
+                                        'timestamp': time.time(),
+                                        'sensor_data_12': key_sensor_data,
+                                        'full_data': frame,
+                                        'sample_count': sample_count
+                                    })
+                                else:
+                                    print("⚠️  数据队列已满，跳过数据")
+
                             else:
-                                print(f"⚠️  收到异常数据长度: {len(frame)}")
+                                try:
+                                    # 打印简洁的异常信息
+                                    length = len(frame) if hasattr(frame, '__len__') else 'unknown'
+                                except Exception:
+                                    length = 'unknown'
+                                print(f"⚠️  收到异常数据长度或格式: {length}")
                 
                 # 检查是否长时间没有数据
                 current_time = time.time()
@@ -611,10 +687,14 @@ def main():
     import argparse
     
     parser = argparse.ArgumentParser(description='12传感器实时坐姿检测')
-    parser.add_argument('--port', default='/dev/cu.usbserial-14220', 
-                       help='串口设备路径 (默认: /dev/cu.usbserial-14220)')
+    parser.add_argument('--port', default='/dev/cu.usbmodem142301', 
+                       help='串口设备路径 (默认: /dev/cu.usbmodem142301)')
+    # parser.add_argument('--port', default='/dev/cu.usbserial-14230', 
+    #                    help='串口设备路径 (默认: /dev/cu.usbserial-14230)')
     parser.add_argument('--baudrate', type=int, default=115200,
                        help='波特率 (默认: 115200)')
+    # parser.add_argument('--baudrate', type=int, default=115200,
+    #                    help='波特率 (默认: 115200)')
     parser.add_argument('--demo', action='store_true',
                        help='演示模式（使用模拟数据）')
     parser.add_argument('--full', action='store_true',

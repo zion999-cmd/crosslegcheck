@@ -13,7 +13,7 @@ from datetime import datetime
 import sys
 
 class PressureSensorReader:
-    def __init__(self, port='/dev/cu.usbserial-14220', baudrate=115200, 
+    def __init__(self, port='/dev/cu.usbserial-14230', baudrate=115200, 
                  timeout=1.0, frame_header=b'\xAA\xAB\xAC'):
         """
         初始化压力传感器读取器

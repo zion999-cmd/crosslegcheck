@@ -12,7 +12,7 @@ conda activate crosslegcheck
 python scripts/real_time_detector_12.py --demo --full
 
 # 3. 硬件模式 - 连接真实传感器
-python scripts/real_time_detector_12.py --port /dev/cu.usbserial-14220 --full
+python scripts/real_time_detector_12.py --port /dev/cu.usbserial-14230 --full
 
 # 4. 快速测试 - 验证模型性能
 python scripts/test_12_sensor_quick.py
@@ -23,7 +23,7 @@ python scripts/test_12_sensor_quick.py
 | 参数 | 说明 | 示例 |
 |------|------|------|
 | `--demo` | 演示模式，使用测试数据 | `--demo` |
-| `--port` | 串口设备路径 | `--port /dev/cu.usbserial-14220` |
+| `--port` | 串口设备路径 | `--port /dev/cu.usbserial-14230` |
 | `--full` | 完整模式，无限循环直到Ctrl+C | `--full` |
 | `--baudrate` | 波特率设置 | `--baudrate 115200` |
 
@@ -111,7 +111,7 @@ ls models_12_sensors/  # 应该显示 .pkl 文件
 
 ```bash
 # 🎯 最常用：完整实时检测
-python scripts/real_time_detector_12.py --port /dev/cu.usbserial-14220 --full
+python scripts/real_time_detector_12.py --port /dev/cu.usbserial-14230 --full
 
 # 🎲 演示模式
 python scripts/real_time_detector_12.py --demo --full
@@ -123,7 +123,7 @@ python scripts/test_12_sensor_quick.py
 python scripts/create_12_sensor_model.py
 
 # 🔍 检查传感器连接
-python scripts/serial_sensor_reader.py check /dev/cu.usbserial-14220
+python scripts/serial_sensor_reader.py check /dev/cu.usbserial-14230
 ```
 
 ## 📚 更多信息

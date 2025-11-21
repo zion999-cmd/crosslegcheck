@@ -584,6 +584,275 @@ void LCD_DrawChar(uint16_t x, uint16_t y, char ch, uint16_t color,
     }
   }
 }
+
+// （已移除）灰度到 RGB565 的映射函数不再需要，因为网格使用背景色 + 白线绘制
+
+// 在屏幕上绘制 16x16 的矩阵（按 row-major 排列 matrix[256]），并按给定屏幕尺寸缩放
+void LCD_DrawGridFromMatrix(const uint16_t* matrix, uint16_t screen_w, uint16_t screen_h, uint16_t max_value) {
+  if (!matrix || screen_w == 0 || screen_h == 0) return;
+
+  const int cols = 16, rows = 16;
+  // 使用整除得到均等格子大小，并居中显示，避免最后一行/列高度/宽度异常
+  uint16_t cell_w = screen_w / cols;   // 整数除法
+  uint16_t cell_h = screen_h / rows;
+  uint16_t used_w = cell_w * cols;
+  uint16_t used_h = cell_h * rows;
+  uint16_t x_off = (screen_w > used_w) ? (screen_w - used_w) / 2 : 0;
+  uint16_t y_off = (screen_h > used_h) ? (screen_h - used_h) / 2 : 0;
+
+  // 不清除背景（保留之前的背景色），只用白线勾勒格子
+  // 竖线
+  for (int c = 0; c <= cols; c++) {
+    uint16_t x = x_off + c * cell_w;
+    // 最后一条竖线的 x 可能等于 x_off + used_w
+    LCD_FillRect(x, y_off, 1, used_h, WHITE);
+  }
+
+  // 横线
+  for (int r = 0; r <= rows; r++) {
+    uint16_t y = y_off + r * cell_h;
+    LCD_FillRect(x_off, y, used_w, 1, WHITE);
+  }
+}
+
+// 在指定索引上显示数值（文本），会把数字绘制到对应格子的中心
+void LCD_DisplaySensorValues(const uint16_t* matrix, const uint16_t* sensor_indices, int n_sensors, uint16_t screen_w, uint16_t screen_h) {
+  if (!matrix || !sensor_indices || n_sensors <= 0) return;
+
+  const int cols = 16, rows = 16;
+  uint16_t cell_w = screen_w / cols;
+  uint16_t cell_h = screen_h / rows;
+
+  for (int i = 0; i < n_sensors; i++) {
+    uint16_t sid = sensor_indices[i];
+    if (sid >= 256) continue;
+    int r = sid / cols;
+    int c = sid % cols;
+
+    uint16_t x = c * cell_w;
+    uint16_t y = r * cell_h;
+
+    // 计算中心位置，用于显示数字（避免超出格子）
+    uint16_t cx = x + cell_w / 2;
+    uint16_t cy = y + cell_h / 2;
+
+    // 获取值并绘制（灰色背景上用黑色字体/白色边）
+    uint16_t val = matrix[sid];
+
+    // 先绘制一个半透明式的小背景方块以保证可读性（使用深色或亮色取决于亮度）
+    uint16_t bg = DARK_BLUE; // 深蓝作为遮罩背景
+    uint16_t txt_color = WHITE;
+
+    // 文本宽度和高度估计：8x16 字体的宽度/高度（如果使用 LCD_DrawChar/LCD_DrawString）
+    // 我们将文本左上角定位到 (cx - 12, cy - 8)
+    int tx = (int)cx - 12;
+    int ty = (int)cy - 8;
+    if (tx < 0) tx = 0;
+    if (ty < 0) ty = 0;
+
+    // 小背景
+    LCD_FillRect(tx, ty, 24, 16, bg);
+
+    // 将数字绘制为字符串
+    char buf[16];
+    sprintf(buf, "%u", val);
+    // LCD_DrawString 在 lcd.h 中已声明，假设实现存在
+    LCD_DrawString(tx + 1, ty + 1, buf, txt_color, bg);
+  }
+}
+
+// 按列优先（column-major）绘制 16x16 网格并高亮指定索引
+void LCD_DrawGridColumnMajorHighlight(const uint16_t* matrix, const uint16_t* highlight_indices, int n_highlight, uint16_t screen_w, uint16_t screen_h, uint16_t max_value, uint16_t highlight_color) {
+  if (!matrix || screen_w == 0 || screen_h == 0) return;
+
+  const int cols = 16, rows = 16;
+  // 均等格子并居中显示，避免最后一行/列大小不一致
+  uint16_t cell_w = screen_w / cols;
+  uint16_t cell_h = screen_h / rows;
+  uint16_t used_w = cell_w * cols;
+  uint16_t used_h = cell_h * rows;
+  uint16_t x_off = (screen_w > used_w) ? (screen_w - used_w) / 2 : 0;
+  uint16_t y_off = (screen_h > used_h) ? (screen_h - used_h) / 2 : 0;
+
+  // 先只画白色网格线（不覆盖背景）
+  for (int c = 0; c <= cols; c++) {
+    uint16_t x = x_off + c * cell_w;
+    LCD_FillRect(x, y_off, 1, used_h, WHITE);
+  }
+  for (int r = 0; r <= rows; r++) {
+    uint16_t y = y_off + r * cell_h;
+    LCD_FillRect(x_off, y, used_w, 1, WHITE);
+  }
+
+  // 高亮表（只画红色边框，不写字，不填充）
+  for (int i = 0; i < n_highlight; i++) {
+    uint16_t idx = highlight_indices[i];
+    if (idx >= 256) continue;
+    // column-major: idx = col*16 + row
+  // 解释索引为 column-major: idx = col*16 + row
+  int col = idx / 16;
+  int row = idx % 16;
+    uint16_t x = x_off + col * cell_w;
+    uint16_t y = y_off + row * cell_h;
+    uint16_t w = cell_w;
+    uint16_t h = cell_h;
+
+    // 画两像素宽的红色边框以示标注
+    LCD_FillRect(x, y, w, 2, highlight_color);
+    LCD_FillRect(x, y, 2, h, highlight_color);
+    LCD_FillRect(x + w - 2, y, 2, h, highlight_color);
+    LCD_FillRect(x, y + h - 2, w, 2, highlight_color);
+  }
+}
+
+// 示例：使用 sensor_indices (例如你提供的 12 个索引) 绘制 240x180 网格并高亮显示数值
+void LCD_DrawSampleGrid12(const uint16_t* matrix, const uint16_t* sensor_indices, int n_sensors) {
+  // 默认屏幕区域 240x180，max_value 设为 4095（若你的传感器是10bit请改为1023）
+  const uint16_t screen_w = 240;
+  const uint16_t screen_h = 180;
+  const uint16_t max_value = 4095;
+  const uint16_t hl_color = RED;
+
+  LCD_DrawGridColumnMajorHighlight(matrix, sensor_indices, n_sensors, screen_w, screen_h, max_value, hl_color);
+}
+
+// 测试入口：在内部构造一个示例 matrix 和 indices 并绘制（便于独立启用）
+void LCD_DoSampleDraw12(void) {
+  static uint16_t test_matrix[256];
+  for (int i = 0; i < 256; ++i) test_matrix[i] = 0;
+
+  // 与之前 main.c 中相同的测试值（便于可视化）
+  test_matrix[48]  = 2000;
+  test_matrix[80]  = 3000;
+  test_matrix[112] = 1000;
+  test_matrix[176] = 4095;
+  test_matrix[87]  = 1500;
+  test_matrix[103] = 2500;
+  test_matrix[88]  = 3500;
+  test_matrix[89]  = 1800;
+  test_matrix[104] = 4000;
+  test_matrix[105] = 3200;
+  test_matrix[91]  = 700;
+  test_matrix[107] = 1200;
+
+  uint16_t indices12[12] = {48, 80, 87, 88, 89, 91, 103, 104, 105, 107, 112, 176};
+
+  // 等待若干毫秒确保 LCD 初始化稳定（调用者需确保已初始化）
+  HAL_Delay(50);
+
+  LCD_DrawSampleGrid12(test_matrix, indices12, 12);
+}
+
+// 将 RGB888 转为 RGB565
+static uint16_t rgb888_to_rgb565(uint8_t r, uint8_t g, uint8_t b) {
+  return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
+// 从 RGB565 解出 RGB888 近似值
+static void rgb565_to_rgb888(uint16_t c, uint8_t *r, uint8_t *g, uint8_t *b) {
+  uint8_t r5 = (c >> 11) & 0x1F;
+  uint8_t g6 = (c >> 5) & 0x3F;
+  uint8_t b5 = c & 0x1F;
+  *r = (uint8_t)((r5 * 255) / 31);
+  *g = (uint8_t)((g6 * 255) / 63);
+  *b = (uint8_t)((b5 * 255) / 31);
+}
+
+// 根据值映射到蓝色->深红的渐变色并返回 RGB565
+static uint16_t value_to_color_rgb565(uint32_t v, uint32_t max_value) {
+  if (max_value == 0) max_value = 50000;
+  if (v > max_value) v = max_value;
+  float t = (float)v / (float)max_value; // 0..1
+
+  // 起始色取自 DARK_BLUE 宏，结束色取 RED 宏
+  uint8_t sr, sg, sb, er, eg, eb;
+  rgb565_to_rgb888(DARK_BLUE, &sr, &sg, &sb);
+  rgb565_to_rgb888(RED, &er, &eg, &eb);
+
+  // 线性插值（r,g,b）
+  uint8_t r = (uint8_t)(sr + t * (er - sr));
+  uint8_t g = (uint8_t)(sg + t * (eg - sg));
+  uint8_t b = (uint8_t)(sb + t * (eb - sb));
+
+  return rgb888_to_rgb565(r, g, b);
+}
+
+// 将 values[256]（列优先）映射为颜色并填充每个小格子；之后重画白色网格线以保持可读性
+void LCD_FillMatrixValuesColumnMajor(const uint32_t* values, uint32_t max_value, uint16_t screen_w, uint16_t screen_h) {
+  if (!values) return;
+
+  const int cols = 16, rows = 16;
+  uint16_t cell_w = screen_w / cols;
+  uint16_t cell_h = screen_h / rows;
+  uint16_t used_w = cell_w * cols;
+  uint16_t used_h = cell_h * rows;
+  uint16_t x_off = (screen_w > used_w) ? (screen_w - used_w) / 2 : 0;
+  uint16_t y_off = (screen_h > used_h) ? (screen_h - used_h) / 2 : 0;
+
+  // 填充每个小格子
+  for (int col = 0; col < cols; ++col) {
+    for (int row = 0; row < rows; ++row) {
+      int idx = col * 16 + row; // column-major
+      uint32_t val = values[idx];
+      uint16_t color = value_to_color_rgb565(val, max_value);
+
+      uint16_t x = x_off + col * cell_w;
+      uint16_t y = y_off + row * cell_h;
+
+      LCD_FillRect(x, y, cell_w, cell_h, color);
+    }
+  }
+
+  // 在填色后重画白色网格线（保持1px线宽）
+  for (int c = 0; c <= cols; c++) {
+    uint16_t x = x_off + c * cell_w;
+    LCD_FillRect(x, y_off, 1, used_h, WHITE);
+  }
+  for (int r = 0; r <= rows; r++) {
+    uint16_t y = y_off + r * cell_h;
+    LCD_FillRect(x_off, y, used_w, 1, WHITE);
+  }
+}
+
+// 只更新指定索引的格子（按列优先），values[i] 对应 indices[i]
+void LCD_UpdateCellsFromValues(const uint32_t* values, const uint16_t* indices, int n_indices, uint32_t max_value, uint16_t screen_w, uint16_t screen_h) {
+  if (!values || !indices || n_indices <= 0) return;
+
+  const int cols = 16, rows = 16;
+  uint16_t cell_w = screen_w / cols;
+  uint16_t cell_h = screen_h / rows;
+  uint16_t used_w = cell_w * cols;
+  uint16_t used_h = cell_h * rows;
+  uint16_t x_off = (screen_w > used_w) ? (screen_w - used_w) / 2 : 0;
+  uint16_t y_off = (screen_h > used_h) ? (screen_h - used_h) / 2 : 0;
+
+  for (int i = 0; i < n_indices; ++i) {
+    uint16_t idx = indices[i];
+    if (idx >= 256) continue;
+    uint32_t val = values[i];
+    if (max_value == 0) max_value = 50000;
+    if (val > max_value) val = max_value;
+    uint16_t color = value_to_color_rgb565(val, max_value);
+
+    int col = idx / 16;
+    int row = idx % 16;
+    uint16_t x = x_off + col * cell_w;
+    uint16_t y = y_off + row * cell_h;
+
+    // 填充该单元格
+    LCD_FillRect(x, y, cell_w, cell_h, color);
+
+    // 重画该单元格的白色边框（1px）以保持网格外观
+    // 上
+    LCD_FillRect(x, y, cell_w, 1, WHITE);
+    // 左
+    LCD_FillRect(x, y, 1, cell_h, WHITE);
+    // 右
+    LCD_FillRect(x + cell_w - 1, y, 1, cell_h, WHITE);
+    // 下
+    LCD_FillRect(x, y + cell_h - 1, cell_w, 1, WHITE);
+  }
+}
 // 字符串显示函数
 void LCD_DrawString(uint16_t x, uint16_t y, const char *str, uint16_t color,
                     uint16_t bg_color) {

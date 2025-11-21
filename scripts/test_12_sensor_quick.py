@@ -34,7 +34,7 @@ def test_models():
     
     # 加载测试数据
     script_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    test_data_path = os.path.join(script_dir, 'data', 'test_dataset_12_sensors.csv')
+    test_data_path = os.path.join(script_dir, 'data', 'all_merged_12.csv')
     
     print("📂 加载测试数据...")
     test_df = pd.read_csv(test_data_path)

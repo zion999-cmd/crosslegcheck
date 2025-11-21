@@ -33,7 +33,7 @@ pip install numpy pandas scikit-learn joblib
 python scripts/real_time_detector_12.py --demo --full
 
 # 2. 硬件模式（连接真实传感器）
-python scripts/real_time_detector_12.py --port /dev/cu.usbserial-14220 --full
+python scripts/real_time_detector_12.py --port /dev/cu.usbserial-14230 --full
 
 # 3. 快速模型测试
 python scripts/test_12_sensor_quick.py
@@ -140,7 +140,7 @@ crosslegcheck/
 python scripts/real_time_detector_12.py --demo
 
 # 硬件模式 - 连接真实传感器
-python scripts/real_time_detector_12.py --port /dev/cu.usbserial-14220
+python scripts/real_time_detector_12.py --port /dev/cu.usbserial-14230
 
 # 完整模式 - 无限循环直到Ctrl+C
 python scripts/real_time_detector_12.py --full
@@ -149,7 +149,7 @@ python scripts/real_time_detector_12.py --full
 #### 参数说明
 
 ```bash
---port PORT          # 串口设备路径 (默认: /dev/cu.usbserial-14220)
+--port PORT          # 串口设备路径 (默认: /dev/cu.usbserial-14230)
 --baudrate BAUDRATE   # 波特率 (默认: 115200)
 --demo               # 演示模式（使用模拟数据）
 --full               # 完整运行模式（无限循环）

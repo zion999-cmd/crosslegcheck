@@ -38,7 +38,7 @@
 conda activate crosslegcheck
 
 # 实时检测（完整模式）
-python scripts/real_time_detector_12.py --port /dev/cu.usbserial-14220 --full
+python scripts/real_time_detector_12.py --port /dev/cu.usbserial-14230 --full
 
 # 演示模式
 python scripts/real_time_detector_12.py --demo --full

@@ -126,7 +126,7 @@ crosslegcheck/
 
 2. **硬件测试** (有传感器硬件时)
    ```bash
-   python scripts/real_time_detector_12.py --port /dev/cu.usbserial-14220 --full
+   python scripts/real_time_detector_12.py --port /dev/cu.usbserial-14230 --full
    ```
 
 3. **模型性能验证**
@@ -275,7 +275,7 @@ python serial_sensor_reader.py collect 50 data.csv  # 采集50个样本
 - **Scikit-learn** - 机器学习工具
 
 ### 🔧 硬件要求
-- **串口设备**: `/dev/cu.usbserial-14220`
+- **串口设备**: `/dev/cu.usbserial-14230`
 - **传感器**: 256路压力传感器阵列
 - **通信协议**: 115200波特率, 8N1, AA AB AC帧头
 - **数据格式**: 515字节/帧 (3字节头 + 512字节数据)
@@ -353,7 +353,7 @@ python serial_sensor_reader.py monitor
 ls /dev/cu.usb*
 
 # 修复权限
-sudo chmod 666 /dev/cu.usbserial-14220
+sudo chmod 666 /dev/cu.usbserial-14230
 ```
 
 #### 2. 模型加载失败

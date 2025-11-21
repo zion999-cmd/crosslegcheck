@@ -81,6 +81,39 @@ void LCD_DrawString(uint16_t x, uint16_t y, const char *str, uint16_t color, uin
 // 测试函数
 void LCD_TestFont(uint32_t current_time);
 
+// 绘制16x16数据矩阵为格子并标注指定传感器值
+// matrix: 指向256个压力值（按 row*16 + col 排列）
+// screen_w/screen_h: 屏幕显示区域，建议传入 240/180
+// max_value: 用于归一化颜色映射的最大压力值（例如 4095 或 1023）
+void LCD_DrawGridFromMatrix(const uint16_t* matrix, uint16_t screen_w, uint16_t screen_h, uint16_t max_value);
+
+// 在给定的传感器索引位置绘制并显示数值（用于输出12个压力值）
+// sensor_indices: 指向传感器索引数组（0-255），n_sensors: 个数
+void LCD_DisplaySensorValues(const uint16_t* matrix, const uint16_t* sensor_indices, int n_sensors, uint16_t screen_w, uint16_t screen_h);
+
+// 按列优先（column-major）排列绘制 16x16 网格并高亮指定索引
+// matrix: 指向256个压力值（索引按 0..255，对应 column*16 + row）
+// highlight_indices: 需要高亮的索引数组（0..255）
+// n_highlight: 高亮数量
+// color: 高亮颜色（RGB565）
+void LCD_DrawGridColumnMajorHighlight(const uint16_t* matrix, const uint16_t* highlight_indices, int n_highlight, uint16_t screen_w, uint16_t screen_h, uint16_t max_value, uint16_t highlight_color);
+
+// 示例调用：使用你给的 12 个点绘制并显示数值（内部用默认 240x180）
+void LCD_DrawSampleGrid12(const uint16_t* matrix, const uint16_t* sensor_indices, int n_sensors);
+
+// 测试/示例入口：在 lcd.c 中封装的样例绘制（构造测试矩阵并绘制高亮12点）
+void LCD_DoSampleDraw12(void);
+
+// 将 0..max_value 的数值映射到 蓝色 -> 深红 渐变，并按列优先填充 16x16 格子
+// values: 指向 256 个 uint32 值（列优先：idx = col*16 + row）
+// max_value: 映射的上限（例如 50000）；小于等于 0 时使用 50000
+// screen_w/screen_h: 绘制区域大小（例如 240,180）
+void LCD_FillMatrixValuesColumnMajor(const uint32_t* values, uint32_t max_value, uint16_t screen_w, uint16_t screen_h);
+
+// 只更新指定索引的格子（按列优先：index = col*16 + row），values[i] 对应 indices[i]
+// indices 的值范围 [0..255]，按 column-major 格式表示格子位置
+void LCD_UpdateCellsFromValues(const uint32_t* values, const uint16_t* indices, int n_indices, uint32_t max_value, uint16_t screen_w, uint16_t screen_h);
+
 #ifdef __cplusplus
 }
 #endif
