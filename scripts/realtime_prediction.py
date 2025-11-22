@@ -31,10 +31,11 @@ class FastRealtimePosturePredictor:
         print("📖 加载模型...")
         
         try:
-            self.clf = joblib.load('models_12_sensors/svm_model.pkl')
-            self.label_encoder = joblib.load('models_12_sensors/label_encoder.pkl')
-            self.scaler = joblib.load('models_12_sensors/scaler.pkl')
-            self.pca = joblib.load('models_12_sensors/pca.pkl')
+            # 使用增强数据训练的模型，具有更好的泛化能力
+            self.clf = joblib.load('models_12_sensors/svm_model_augmented.pkl')
+            self.label_encoder = joblib.load('models_12_sensors/label_encoder_augmented.pkl')
+            self.scaler = joblib.load('models_12_sensors/scaler_augmented.pkl')
+            self.pca = joblib.load('models_12_sensors/pca_augmented.pkl')
             
             self.models_loaded = True
             print("✅ 模型加载成功")
