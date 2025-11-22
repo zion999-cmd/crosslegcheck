@@ -114,9 +114,14 @@ class RealtimePosturePredictor:
     
     def display_prediction(self, sensor_data, prediction, confidence=None):
         """显示预测结果"""
-        import os
-        os.system('clear' if os.name == 'posix' else 'cls')
+        # 只在第一次显示时清屏，后续更新不清屏以提高实时性
+        if not hasattr(self, '_display_initialized'):
+            import os
+            os.system('clear' if os.name == 'posix' else 'cls')
+            self._display_initialized = True
         
+        # 使用回车符覆盖上一行，实现实时更新
+        print("\033[H", end="")  # 移动光标到顶部
         print("🪑 12传感器实时坐姿预测")
         print("=" * 60)
         
@@ -213,8 +218,8 @@ class RealtimePosturePredictor:
                         break
                     failed_count = 0
                 
-                # 短暂延迟
-                time.sleep(0.5)
+                # 减少延迟，提高实时性
+                time.sleep(0.05)
                 
         except KeyboardInterrupt:
             print("\n🛑 用户中断预测")
