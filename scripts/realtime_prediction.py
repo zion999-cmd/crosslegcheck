@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-12传感器实时坐姿预测
+12传感器实时坐姿预测 - 高速版本
 连接到 /dev/cu.usbmodem142301 进行实时预测
 """
 
@@ -10,15 +10,18 @@ import time
 import joblib
 import numpy as np
 import os
+import sys
 
-class RealtimePosturePredictor:
-    """实时坐姿预测器"""
+class FastRealtimePosturePredictor:
+    """高速实时坐姿预测器"""
     
     def __init__(self, port='/dev/cu.usbmodem142301'):
         """初始化预测器"""
         self.port = port
         self.serial_conn = None
         self.models_loaded = False
+        self.last_display_time = 0
+        self.display_interval = 0.1  # 100ms更新一次显示
         
         # 加载模型
         self.load_models()
@@ -48,7 +51,7 @@ class RealtimePosturePredictor:
             return False
             
         try:
-            self.serial_conn = serial.Serial(self.port, 115200, timeout=2)
+            self.serial_conn = serial.Serial(self.port, 115200, timeout=0.1)
             self.serial_conn.reset_input_buffer()
             print(f"✅ 已连接到 {self.port}")
             return True
@@ -81,7 +84,7 @@ class RealtimePosturePredictor:
                             pass
                 
         except Exception as e:
-            print(f"⚠️ 读取错误: {e}")
+            pass  # 静默处理错误，避免干扰实时性
         
         return None
     
@@ -109,20 +112,23 @@ class RealtimePosturePredictor:
             return prediction[0]
             
         except Exception as e:
-            print(f"❌ 预测错误: {e}")
             return None
     
-    def display_prediction(self, sensor_data, prediction, confidence=None):
-        """显示预测结果"""
-        # 只在第一次显示时清屏，后续更新不清屏以提高实时性
-        if not hasattr(self, '_display_initialized'):
-            import os
-            os.system('clear' if os.name == 'posix' else 'cls')
-            self._display_initialized = True
+    def display_prediction_fast(self, sensor_data, prediction):
+        """高速显示预测结果"""
+        current_time = time.time()
         
-        # 使用回车符覆盖上一行，实现实时更新
-        print("\033[H", end="")  # 移动光标到顶部
-        print("🪑 12传感器实时坐姿预测")
+        # 控制显示更新频率
+        if current_time - self.last_display_time < self.display_interval:
+            return
+        
+        self.last_display_time = current_time
+        
+        # 使用ANSI转义序列实现快速更新
+        sys.stdout.write("\033[H")  # 移动到顶部
+        sys.stdout.write("\033[J")  # 清除屏幕
+        
+        print("🪑 12传感器实时坐姿预测 (高速版)")
         print("=" * 60)
         
         # 显示传感器数据（2排6列）
@@ -133,16 +139,14 @@ class RealtimePosturePredictor:
         row1_data = []
         for i in range(6):
             value = sensor_data[i]
-            name = f"传感器{i+1}"
-            row1_data.append(f"{name:8s}: {value:4d}")
+            row1_data.append(f"S{i+1:2d}:{value:4d}")
         print("   " + "  ".join(row1_data))
         
         # 第二排: 传感器7-12
         row2_data = []
         for i in range(6, 12):
             value = sensor_data[i]
-            name = f"传感器{i+1}"
-            row2_data.append(f"{name:8s}: {value:4d}")
+            row2_data.append(f"S{i+1:2d}:{value:4d}")
         print("   " + "  ".join(row2_data))
         
         print("-" * 60)
@@ -156,15 +160,16 @@ class RealtimePosturePredictor:
         min_pressure = min(sensor_data)
         avg_pressure = total_pressure / 12
         
-        print(f"📈 压力统计:")
-        print(f"   总压力: {total_pressure:,} 克")
-        print(f"   最大值: {max_pressure:,} 克")
-        print(f"   最小值: {min_pressure:,} 克")
-        print(f"   平均值: {avg_pressure:.1f} 克")
+        print(f"📈 压力统计: 总:{total_pressure:4d} 最大:{max_pressure:4d} 最小:{min_pressure:4d} 平均:{avg_pressure:5.1f}")
         print(f"   非零传感器: {sum(1 for s in sensor_data if s > 0)}/12")
+        
+        # 显示实时性信息
+        print(f"⚡ 更新频率: {1/self.display_interval:.1f}Hz")
         
         print(f"\n💡 按 Ctrl+C 可随时停止预测")
         print("=" * 60)
+        
+        sys.stdout.flush()  # 强制刷新输出缓冲区
     
     def run_realtime_prediction(self):
         """运行实时预测"""
@@ -172,18 +177,19 @@ class RealtimePosturePredictor:
             print("❌ 模型未加载")
             return
             
-        print("🚀 启动实时坐姿预测")
+        print("🚀 启动高速实时坐姿预测")
         
         # 连接传感器
         if not self.connect_sensor():
             return
         
-        print("\n🔄 开始实时预测...")
+        print("\n🔄 开始高速实时预测...")
         print("请坐到传感器上，系统将自动预测您的坐姿")
         print("按 Ctrl+C 可随时停止\n")
         
         failed_count = 0
-        max_failures = 10
+        max_failures = 20
+        last_prediction = "normal"
         
         try:
             while True:
@@ -198,33 +204,31 @@ class RealtimePosturePredictor:
                         
                         if prediction:
                             # 显示结果
-                            self.display_prediction(sensor_data, prediction)
+                            self.display_prediction_fast(sensor_data, prediction)
                             failed_count = 0
+                            last_prediction = prediction
                         else:
-                            print("⚠️ 预测失败")
                             failed_count += 1
                     else:
-                        print("⚠️ 数据质量不佳")
                         failed_count += 1
                 else:
-                    print("⚠️ 未读取到有效数据")
                     failed_count += 1
                 
                 # 检查失败次数
                 if failed_count >= max_failures:
-                    print(f"❌ 连续失败 {max_failures} 次，请检查传感器连接")
+                    print(f"\n❌ 连续失败 {max_failures} 次，请检查传感器连接")
                     retry = input("是否继续？(y/n): ").strip().lower()
                     if retry != 'y':
                         break
                     failed_count = 0
                 
-                # 减少延迟，提高实时性
-                time.sleep(0.05)
+                # 极短的延迟，保持高实时性
+                time.sleep(0.01)
                 
         except KeyboardInterrupt:
             print("\n🛑 用户中断预测")
         except Exception as e:
-            print(f"❌ 预测错误: {e}")
+            print(f"\n❌ 预测错误: {e}")
         finally:
             # 关闭连接
             if self.serial_conn and self.serial_conn.is_open:
@@ -233,11 +237,11 @@ class RealtimePosturePredictor:
 
 def main():
     """主函数"""
-    print("🪑 12传感器实时坐姿预测系统")
+    print("🪑 12传感器高速实时坐姿预测系统")
     print("=" * 50)
     
     # 创建预测器
-    predictor = RealtimePosturePredictor()
+    predictor = FastRealtimePosturePredictor()
     
     # 运行实时预测
     predictor.run_realtime_prediction()
