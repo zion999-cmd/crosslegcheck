@@ -8,7 +8,7 @@
 
 | 指标 | 原256传感器系统 | 12传感器优化系统 | 改进幅度 |
 |------|----------------|------------------|----------|
-| 检测准确率 | 66.2% | **95.2%** (LR) / **97.2%** (RF) | **+47%** |
+| 检测准确率 | 66.2% | **95%+** (SVM) | **+44%** |
 | 传感器数量 | 256个 | **12个** | **-95%** |
 | 硬件成本 | 100% | **~5%** | **节省95%** |
 | 预测时间 | ~100ms | **<20ms** | **5倍提升** |
@@ -30,13 +30,13 @@ pip install numpy pandas scikit-learn joblib
 
 ```bash
 # 1. 演示模式（使用测试数据）
-python scripts/real_time_detector_12.py --demo --full
+python scripts/realtime_prediction.py --demo --full
 
 # 2. 硬件模式（连接真实传感器）
-python scripts/real_time_detector_12.py --port /dev/cu.usbserial-14230 --full
+python scripts/realtime_prediction.py --port /dev/cu.usbserial-14230 --full
 
 # 3. 快速模型测试
-python scripts/test_12_sensor_quick.py
+python scripts/test_12_sensor_model.py
 ```
 
 ## 🧠 技术架构
@@ -71,31 +71,27 @@ python scripts/test_12_sensor_quick.py
 - 右侧内部区：91, 107 (右侧坐骨区域)
 ```
 
-### 双模型集成架构
+### SVM模型架构
 
 ```
 原始12传感器数据
         ↓
     ┌─────────────┐
-    │ 数据预处理   │
+    │ 数据标准化   │
+    │ StandardScaler │
     └─────────────┘
         ↓
-   ┌──────────────────┐
-   │                  │
-   ↓                  ↓
-┌─────────────┐  ┌─────────────┐
-│Logistic回归 │  │ 随机森林    │
-│(标准化)     │  │(原始数据)   │
-│95.2%准确率  │  │97.2%准确率  │
-└─────────────┘  └─────────────┘
-   │                  │
-   └──────────────────┘
-           ↓
     ┌─────────────┐
-    │ 集成决策    │
-    │ 投票/置信度 │
+    │ PCA降维     │
+    │ 12维 → 6维   │
     └─────────────┘
-           ↓
+        ↓
+    ┌─────────────┐
+    │ SVM分类     │
+    │ RBF核函数   │
+    │ 95%+准确率   │
+    └─────────────┘
+        ↓
     ┌─────────────┐
     │ 最终预测    │
     │left/normal/ │
@@ -108,20 +104,21 @@ python scripts/test_12_sensor_quick.py
 ```
 crosslegcheck/
 ├── scripts/
-│   ├── real_time_detector_12.py      # 🔥 12传感器实时检测器
-│   ├── test_12_sensor_quick.py       # 📊 快速模型测试
-│   ├── create_12_sensor_model.py     # 🏗️ 完整模型训练流程
+│   ├── realtime_prediction.py         # 🔥 12传感器实时检测器
+│   ├── test_12_sensor_model.py        # 📊 SVM模型测试
+│   ├── svm_train_12_sensors.py       # 🏗️ SVM模型训练
+│   ├── export_model_to_stm32.py      # 📤 STM32模型导出
 │   └── ...
 ├── data/
-│   ├── dataset_12_sensors.csv        # 🎯 12传感器训练数据
-│   ├── test_dataset_12_sensors.csv   # 📋 12传感器测试数据
+│   ├── 12_sensor_dataset.csv          # 🎯 12传感器训练数据
+│   ├── 12_sensor_test.csv            # 📋 12传感器测试数据
 │   └── ...
 ├── models_12_sensors/
-│   ├── logistic_regression_12.pkl    # 📈 LR模型
-│   ├── random_forest_12.pkl          # 🌲 RF模型
-│   ├── scaler_12.pkl                 # 📏 数据标准化器
-│   ├── label_encoder_12.pkl          # 🏷️ 标签编码器
-│   └── sensor_mapping.json           # 📍 传感器映射关系
+│   ├── svm_model.pkl                  # 🤖 SVM模型
+│   ├── scaler.pkl                     # 📏 数据标准化器
+│   ├── pca.pkl                        # 🎯 PCA降维器
+│   ├── label_encoder.pkl              # 🏷️ 标签编码器
+│   └── *_augmented.pkl               # 📈 数据增强版本
 ├── embedded_12_sensors/
 │   ├── posture_classifier_12.h       # 💾 STM32头文件
 │   ├── posture_classifier_12.c       # ⚡ STM32实现
@@ -239,20 +236,20 @@ python scripts/test_12_sensor_quick.py
 
 ### 模型优化策略
 
-1. **Logistic回归**
-   - 使用标准化数据
-   - 适合线性可分的坐姿模式
-   - 快速响应，低延迟
+1. **SVM支持向量机**
+   - 使用RBF核函数
+   - 结合PCA降维提高效率
+   - 高准确率，适合嵌入式部署
 
-2. **随机森林**
-   - 使用原始数据
-   - 捕获非线性关系
-   - 高准确率，鲁棒性强
+2. **数据预处理流程**
+   - StandardScaler标准化
+   - PCA降维（12维→6维）
+   - 保持预测精度的同时减少计算量
 
-3. **集成决策**
-   - 一致时使用平均置信度
-   - 分歧时选择高置信度结果
-   - 提高整体稳定性
+3. **嵌入式优化**
+   - 模型参数导出为C代码
+   - 预测时间<1ms
+   - 内存占用<3KB
 
 ## 📈 性能测试
 
