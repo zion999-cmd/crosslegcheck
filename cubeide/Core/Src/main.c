@@ -45,38 +45,8 @@ uint8_t cdc_stream_buf[CDC_STREAM_BUF_SIZE];
 volatile uint32_t cdc_stream_head = 0; // 写指针
 volatile uint32_t cdc_stream_tail = 0; // 读指针
 volatile uint8_t cdc_data_available = 0; // 表示有新数据
-volatile float last_pressure = 0.0f; // 最近解析出的压力值
 // 额外诊断变量
-volatile uint32_t last_rx_len = 0; // 上一次回调收到的字节数
-char last_rx_preview[64] = {0}; // 回显最近接收到的数据（预览）
-char last_line[128] = {0}; // 最后解析出的完整行文本
 volatile uint32_t last_line_time_ms = 0; // 上次成功解析行的时间戳 (ms)
-// 解析得到的最近一行的数值（最多 12 个传感器）
-float last_values[12] = {0.0f};
-int last_values_count = 0;
-volatile uint8_t last_values_ready = 0; // 标志：最近一行的值可用
-
-// 解析状态：用于主循环调用
-void process_cdc_stream(void);
-
-// 用于屏幕填充的 256 元素矩阵（列优先）
-static uint32_t sensor_matrix[256] = {0};
-// 12 个关键传感器对应的索引（与 create_12_sensor_model 中的一致）
-// 按原始传感器顺序（x1..x12 对应的 256 索引）：
-// x1->48, x2->80, x3->112, x4->176, x5->87, x6->103,
-// x7->88, x8->89, x9->104, x10->105, x11->91, x12->107
-static const uint16_t sensor_indices_12[12] = {48, 80, 87, 88, 89, 91, 103, 104, 105, 107, 112, 176};
-
-// 标志：新的传感器值已就绪，等待下次绘制（由 process_cdc_stream 设置）
-volatile uint8_t sensor_values_ready = 0;
-
-// 最近解析好的 12 个传感器整数值（供 LCD_UpdateCellsFromValues 使用）
-static uint32_t parsed_sensor_values[12] = {0};
-
-// 临时行缓冲（用于解析 CDC 文本行）
-#define LINE_BUF_SZ 512
-static char line_buf[LINE_BUF_SZ];
-static int line_pos = 0;
 
 // 坐姿预测相关变量
 static int current_posture = 1; // 默认normal
@@ -86,6 +56,9 @@ static uint32_t prediction_count = 0;
 
 // 坐姿预测显示函数 - 优化版本，只刷新变化的部分
 static uint32_t last_displayed_values[12] = {0};
+
+// 用于显示的传感器数据（从最新解析的记录获取）
+static uint32_t display_sensor_values[12] = {0};
 static int last_displayed_posture = -1;
 static uint32_t last_displayed_count = 0;
 static uint8_t display_initialized = 0;
@@ -120,7 +93,7 @@ void display_posture_prediction(void) {
   
   // 左侧传感器值
   for (int i = 0; i < 6; i++) {
-    uint32_t current_val = parsed_sensor_values[left_idx[i]];
+    uint32_t current_val = display_sensor_values[left_idx[i]];
     if (current_val != last_displayed_values[left_idx[i]]) {
       int sensor_num = (i < 2) ? (i + 1) : (i < 4) ? (i + 3) : (i + 7); // 传感器编号: 1,2,5,6,9,10
       snprintf(buf, sizeof(buf), "S%d:%4d", sensor_num, (int)current_val);
@@ -131,7 +104,7 @@ void display_posture_prediction(void) {
   
   // 右侧传感器值
   for (int i = 0; i < 6; i++) {
-    uint32_t current_val = parsed_sensor_values[right_idx[i]];
+    uint32_t current_val = display_sensor_values[right_idx[i]];
     if (current_val != last_displayed_values[right_idx[i]]) {
       int sensor_num = (i < 2) ? (i + 3) : (i < 4) ? (i + 5) : (i + 9); // 传感器编号: 3,4,7,8,11,12
       snprintf(buf, sizeof(buf), "S%d:%4d", sensor_num, (int)current_val);
@@ -166,8 +139,9 @@ void display_posture_prediction(void) {
   
   // 新增：显示数据状态
   static uint32_t last_status_update = 0;
+  static int data_available = 0;
   if (current_time - last_status_update >= 500) { // 每500ms更新一次状态
-    snprintf(buf, sizeof(buf), "%s", sensor_values_ready ? "Ready" : "Wait");
+    snprintf(buf, sizeof(buf), "%s", data_available ? "Ready" : "Wait");
     LCD_DrawString(50, 202, buf, GREEN, DARK_BLUE);
     last_status_update = current_time;
   }
@@ -183,6 +157,77 @@ void display_posture_prediction(void) {
     last_rate_update = current_time;
   }
 }
+
+int parse_latest_sensor_data(uint32_t sensor_values[]){
+
+  static char line_buf[128];
+  static int line_pos = 0;
+  
+  // 读取一小块数据进行处理
+  const uint32_t CHUNK_SZ = 64;
+  uint8_t tmp[CHUNK_SZ];
+  uint32_t copied = 0;
+
+  while (cdc_stream_tail != cdc_stream_head && copied < CHUNK_SZ) {
+    tmp[copied++] = cdc_stream_buf[cdc_stream_tail];
+    cdc_stream_tail = (cdc_stream_tail + 1) % CDC_STREAM_BUF_SIZE;
+  }
+
+  int found_data = 0;
+  
+  if (copied > 0) {
+    for (uint32_t i = 0; i < copied; ++i) {
+      char ch = (char)tmp[i];
+      
+      if (ch == '\r') continue; // 忽略回车
+      
+      if (ch == ';' || ch == '\n') {
+        // 遇到结束符，解析当前行
+        if (line_pos > 0) {
+          line_buf[line_pos] = '\0';
+          
+          // 解析12个逗号分隔的数值
+          char *p = line_buf;
+          char *endptr = NULL;
+          int count = 0;
+          uint32_t temp_values[12];
+          
+          while (*p != '\0' && count < 12) {
+            unsigned long v = strtoul(p, &endptr, 10);
+            if (p == endptr) break;
+            
+            temp_values[count] = (uint32_t)v;
+            count++;
+            p = endptr;
+            
+            while (*p == ',') p++;
+          }
+          
+          // 如果正好12个数据，保存并返回
+          if (count == 12) {
+            for (int i = 0; i < 12; i++) {
+              sensor_values[i] = temp_values[i];
+            }
+            found_data = 1;
+            last_line_time_ms = HAL_GetTick();
+          }
+          
+          line_pos = 0; // 重置行缓冲
+        }
+      } else {
+        // 添加字符到行缓冲
+        if (line_pos < 127) {
+          line_buf[line_pos++] = ch;
+        } else {
+          line_pos = 0; // 溢出则重置
+        }
+      }
+    }
+  }
+
+  cdc_data_available = (cdc_stream_tail != cdc_stream_head) ? 1 : 0;
+  return found_data;
+}
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -192,42 +237,6 @@ static void MX_GPIO_Init(void);
 void MX_USB_HOST_Init(void);
 void MX_USB_HOST_Process(void);
 void MX_USART2_UART_Init(void);
-
-
-
-// 简化显示逻辑：去掉复杂的显示模式开关，屏幕只用于日志和 CDC 状态
-// HUD 行缓存和简单行绘制函数
-/* Use more lines to occupy the full 240px height (font 8x16 -> 15 lines max).
- * Use 14 to leave a small margin. */
-/* USER CODE BEGIN HUD */
-// #define HUD_LINES 14
-// static char hud_last[HUD_LINES][64];
-// static void hud_draw_line(int idx, uint16_t y, const char *fmt, ...) {
-//   if (idx < 0 || idx >= HUD_LINES) return;
-//   char buf[64];
-//   va_list ap;
-//   va_start(ap, fmt);
-//   vsnprintf(buf, sizeof(buf), fmt, ap);
-//   va_end(ap);
-//   // 固定宽度填充，确保短文本会覆盖旧的长文本残留
-//   int len = strlen(buf);
-//   if (len < 32) {
-//     memset(buf + len, ' ', 32 - len);
-//     buf[32] = '\0';
-//   }
-//   if (strncmp(hud_last[idx], buf, sizeof(buf)) != 0) {
-//     // 保存并绘制
-//     strncpy(hud_last[idx], buf, sizeof(hud_last[idx]) - 1);
-//     hud_last[idx][sizeof(hud_last[idx]) - 1] = '\0';
-//     LCD_DrawString(0, y, buf, WHITE, DARK_BLUE);
-//   }
-// }
-/* USER CODE END HUD */
-
-/* USER CODE BEGIN PFP */
-// 是否启用 USART2 手动 DMA
-#define ENABLE_USART2_MANUAL_DMA
-/* USER CODE END PFP */
 
 /**
  * @brief  The application entry point.
@@ -282,8 +291,6 @@ int main(void) {
   // 初始化显示为坐姿预测界面
   display_posture_prediction();
   // 示例测试已迁移到 lcd 驱动内的 LCD_DoSampleDraw12()，如需启用请调用该函数
-
-  /* Title removed to keep full screen for logs */
   
   // LED指示启动完成
   HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_SET);
@@ -299,80 +306,42 @@ int main(void) {
     // 获取当前时间
     uint32_t current_time = HAL_GetTick();
     
-    /* Uptime display removed to avoid frequent LCD updates (reduces CPU load)
-       and keep the whole screen available for logs */
+
     
     // USB Host处理
     MX_USB_HOST_Process();
     
-
-    
-    // 优先处理 CDC 环形缓冲（若有数据）以保持及时透传
-    if (cdc_data_available) {
-      process_cdc_stream();
-    }
-
-    // 如果有新的原始行待解析（process_cdc_stream 已将其放入 last_line 并置标志为 2）
-    if (last_values_ready == 2) {
-      // 解析 last_line (格式: v0,v1,...,v11) 为整数并保存到 parsed_sensor_values
-      char *p = last_line;
-      char *endptr = NULL;
-      int count = 0;
-      while (*p != '\0' && count < 12) {
-        unsigned long v = strtoul(p, &endptr, 10);
-        if (p == endptr) break; // no conversion
-        parsed_sensor_values[count] = (uint32_t)v;
-        // 立即写入 sensor_matrix 的对应索引（列优先索引表）以便随时可用
-        sensor_matrix[sensor_indices_12[count]] = (uint32_t)v;
-        count++;
-        p = endptr;
-        while (*p == ',' || *p == ' ') p++;
-      }
-      if (count > 0) {
-        last_values_count = count;
-        sensor_values_ready = 1; // 标记主循环可在下一次绘制周期更新这些格子
-      }
-      // 重置原始行标志
-      last_values_ready = 0;
-    }
-
-    // 状态显示 - 每200ms更新（不影响 CDC 转发）- 暂时注释以测试数据透传速度
-    /*
-    static uint32_t last_status_update = 0;
-    if (current_time - last_status_update >= 200) {
-      last_status_update = current_time;
-      CDC_DebugInfo_Display();
-    }
-    */
-
-    // 每500ms 刷新屏幕显示（若有新的传感器数据）- 降低频率减少MPU负载
+    // 每500ms 刷新屏幕显示和执行模型推理
     static uint32_t last_matrix_draw = 0;
     if ((current_time - last_matrix_draw) >= 500) {
       last_matrix_draw = current_time;
-      if (sensor_values_ready) {
-        // 执行坐姿预测
-        if (current_time - last_prediction_time >= PREDICTION_INTERVAL_MS) {
-          // 转换传感器数据为浮点数组
-          float sensor_data[12];
+      
+      // 执行坐姿预测 - 使用实时数据
+      if (current_time - last_prediction_time >= PREDICTION_INTERVAL_MS) {
+        // 尝试解析最新的传感器数据
+        uint32_t sensor_values[12];
+        if (parse_latest_sensor_data(sensor_values)) {
+          // 更新显示用的传感器数据
           for (int i = 0; i < 12; i++) {
-            sensor_data[i] = (float)parsed_sensor_values[i];
+            display_sensor_values[i] = sensor_values[i];
           }
           
-          // 调用预测函数
+          // 转换为浮点数组进行模型推理
+          float sensor_data[12];
+          for (int i = 0; i < 12; i++) {
+            sensor_data[i] = (float)sensor_values[i];
+          }
+          
+          // 调用SVM预测函数
           current_posture = predict_posture(sensor_data);
           last_prediction_time = current_time;
           prediction_count++;
         }
-        
-        // 显示坐姿预测结果
-        display_posture_prediction();
-        
-        sensor_values_ready = 0; // 重置标志，等待下次新数据
       }
+      
+      // 显示坐姿预测结果
+      display_posture_prediction();
     }
-
-    // Keep periodic test sends disabled during CDC debug to avoid noise
-    (void)current_time;
 
   /* USER CODE END WHILE */
   }
@@ -405,51 +374,6 @@ void USBH_CDC_ReceiveCallback(USBH_HandleTypeDef *phost) {
   }
 }
 
-// 解析环形缓冲中的数据，寻找以 ';' 或 '\n' 结尾的行并解析为传感器值
-void process_cdc_stream(void) {
-  /* Drain a small chunk from the ring buffer and forward it unchanged to
-   * the UART via the non-blocking usb_dbg_uart_send(). Also parse incoming
-   * ASCII CSV lines (terminated by ';' or '\n') containing up to 12 values
-   * in the format: v0,v1,...,v11; Each parsed value is placed into the
-   * global sensor_matrix at positions defined by sensor_indices_12[].
-   */
-  const uint32_t CHUNK_SZ = 64;
-  uint8_t tmp[CHUNK_SZ];
-  uint32_t copied = 0;
-
-  while (cdc_stream_tail != cdc_stream_head && copied < CHUNK_SZ) {
-    tmp[copied++] = cdc_stream_buf[cdc_stream_tail];
-    cdc_stream_tail = (cdc_stream_tail + 1) % CDC_STREAM_BUF_SIZE;
-  }
-
-  if (copied > 0) {
-    // 解析收到的字节，按行（以 ';' 或 '\n' 结尾）保存到 last_line，交由主循环解析处理。
-    for (uint32_t i = 0; i < copied; ++i) {
-      char ch = (char)tmp[i];
-      if (ch == '\r') continue; // 忽略回车
-      if (ch == ';' || ch == '\n') {
-        // 完成一行，将行缓冲复制到 last_line 并标记可用
-        if (line_pos > 0) {
-          if (line_pos >= (int)sizeof(last_line)) line_pos = sizeof(last_line) - 1;
-          memcpy(last_line, line_buf, line_pos);
-          last_line[line_pos] = '\0';
-          last_line_time_ms = HAL_GetTick();
-          // 标记主循环有新行待解析
-          last_values_ready = 2; // 2 表示有待处理的原始行
-        }
-        line_pos = 0;
-      } else {
-        if (line_pos < LINE_BUF_SZ - 1) {
-          line_buf[line_pos++] = ch;
-        } else {
-          line_pos = 0; // 溢出则丢弃
-        }
-      }
-    }
-  }
-
-  cdc_data_available = (cdc_stream_tail != cdc_stream_head) ? 1 : 0;
-}
 /* USER CODE END CDC_HANDLERS */
 
 
@@ -525,6 +449,7 @@ void MX_SPI2_Init(void) {
     Error_Handler();
   }
 }
+
 
 /**
   * @brief USART2 Initialization Function
