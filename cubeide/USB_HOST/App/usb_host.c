@@ -23,7 +23,7 @@
 #include "usb_host.h"
 #include "usbh_core.h"
 #include "usbh_cdc.h"
-#include "usb_dbg.h"
+#include "usb_bt_forwarder.h"
 
 /* Shared diagnostics and CDC RX buffer (defined in main.c) */
 extern char usb_last_event[64];

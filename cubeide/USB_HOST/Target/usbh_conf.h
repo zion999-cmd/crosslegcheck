@@ -100,7 +100,7 @@
 
 /* Runtime switch: when 0, debug macros become no-ops; set to 1 after
  * enumeration/initialization is complete to enable full logging. The
- * variable is defined in `usb_dbg.c`.
+ * variable is defined in `usb_bt_forwarder.c`.
  */
 extern volatile uint8_t USBH_RUNTIME_LOG_ENABLE;
 

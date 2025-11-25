@@ -3,7 +3,7 @@
 #include <string.h>
 #include "main.h"
 #include "lcd.h"
-#include "usb_dbg.h"
+#include "usb_bt_forwarder.h"
 #include <usb_host.h>
 
 /* USER CODE BEGIN USB_DBG_INCLUDES */
@@ -54,7 +54,99 @@ void usbh_enable_runtime_logging(uint8_t enable)
 /* UART forwarding hook: implemented in `usb_dbg_uart.c` as a non-blocking
  * DMA/IT-backed enqueuer. Declare it extern here so logging code can call
  * it without providing another definition. */
-extern void usb_dbg_uart_send(const char *buf, unsigned int len);
+/* USB to Bluetooth data forwarder implementation */
+extern UART_HandleTypeDef huart2; /* declared in main.c */
+
+/* Ring buffer size - increased to reduce data loss during bursts */
+#define USB_BT_RING_SZ 8192U
+static uint8_t usb_bt_ring[USB_BT_RING_SZ];
+static volatile uint32_t bt_ring_head = 0; /* next write index */
+static volatile uint32_t bt_ring_tail = 0; /* next read index */
+
+/* Transmission state */
+static volatile uint8_t bt_tx_busy = 0; /* 0 == idle, 1 == sending */
+static volatile uint32_t bt_last_sent = 0; /* last sent length (for tail advance) */
+
+/* Internal helpers */
+static uint32_t usb_bt_ring_used(void) {
+  uint32_t h = bt_ring_head;
+  uint32_t t = bt_ring_tail;
+  return (h >= t) ? (h - t) : (USB_BT_RING_SZ - t + h);
+}
+
+static uint32_t usb_bt_ring_free(void) {
+  return USB_BT_RING_SZ - usb_bt_ring_used() - 1U; /* keep one byte free */
+}
+
+/* Start sending next contiguous chunk from tail. Called with interrupts enabled.
+ * Returns 0 if started a transfer, non-zero if nothing to send or busy.
+ */
+static int usb_bt_start_tx_if_idle(void) {
+  if (bt_tx_busy) return -1;
+
+  uint32_t used = usb_bt_ring_used();
+  if (used == 0) return -2; /* nothing to send */
+
+  /* contiguous bytes from tail to end of buffer */
+  uint32_t t = bt_ring_tail;
+  uint32_t cont = (t + used <= USB_BT_RING_SZ) ? used : (USB_BT_RING_SZ - t);
+
+  bt_tx_busy = 1;
+  bt_last_sent = cont;
+
+  /* Prefer DMA when available */
+  if (huart2.hdmatx != NULL) {
+    if (HAL_UART_Transmit_DMA(&huart2, &usb_bt_ring[t], (uint16_t)cont) != HAL_OK) {
+      /* fallback to IT on error */
+      (void)HAL_UART_Transmit_IT(&huart2, &usb_bt_ring[t], (uint16_t)cont);
+    }
+  } else {
+    (void)HAL_UART_Transmit_IT(&huart2, &usb_bt_ring[t], (uint16_t)cont);
+  }
+
+  return 0;
+}
+
+/* Main USB to Bluetooth forwarder function */
+void usb_bt_forward_data(const char *buf, unsigned int len) {
+  if (!buf || len == 0) return;
+
+  /* clamp len to buffer capacity; if too large, keep the last part */
+  if (len > USB_BT_RING_SZ - 4U) {
+    /* keep last (ring size - 4) bytes */
+    buf += (len - (USB_BT_RING_SZ - 4U));
+    len = (USB_BT_RING_SZ - 4U);
+  }
+
+  /* Copy into ring buffer (disable IRQ briefly to protect indices) */
+  __disable_irq();
+  uint32_t free = usb_bt_ring_free();
+  if (len > free) {
+    /* Not enough room: drop oldest bytes to make room */
+    uint32_t drop = len - free;
+    bt_ring_tail = (bt_ring_tail + drop) % USB_BT_RING_SZ;
+  }
+
+  for (unsigned int i = 0; i < len; ++i) {
+    usb_bt_ring[bt_ring_head] = (uint8_t)buf[i];
+    bt_ring_head = (bt_ring_head + 1) % USB_BT_RING_SZ;
+  }
+
+  /* If idle, kick off a TX. We can call start_tx with IRQ disabled but
+   * HAL transmit routines expect interrupts enabled, so enable before call.
+   */
+  __enable_irq();
+
+  /* Try to start TX if idle */
+  (void)usb_bt_start_tx_if_idle();
+}
+
+/* Legacy compatibility function - deprecated, use usb_bt_forward_data */
+void usb_dbg_uart_send(const char *buf, unsigned int len) {
+  usb_bt_forward_data(buf, len);
+}
+
+/* UART Error callback - moved to main.c to avoid conflicts */
 
 // Preview string and timestamp used by the HUD and other modules.
 // Define them here (previously declared extern elsewhere). Placing the

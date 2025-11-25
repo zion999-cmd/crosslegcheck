@@ -48,7 +48,7 @@ EndBSPDependencies */
 /* Includes ------------------------------------------------------------------*/
 #include "usbh_cdc.h"
 #include <stdio.h>
-#include "usb_dbg.h"
+#include "usb_bt_forwarder.h"
 
 /* Runtime diagnostic hooks (defined in user usb_host.c) */
 extern char usb_last_event[64];

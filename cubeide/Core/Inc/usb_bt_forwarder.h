@@ -1,5 +1,5 @@
-/* usb_dbg.h
- * Lightweight USB debug helpers and project-wide debug switch.
+/* usb_bt_forwarder.h
+ * USB to Bluetooth data forwarder and debug helpers.
  *
  * This header centralizes the compile-time control for debug output. Define
  * ENABLE_USB_DEBUG_OUTPUT=1 in your build settings to enable debug printing
@@ -54,10 +54,13 @@ extern volatile uint32_t usb_log_mask;
 /* Small stdio retarget helper (kept minimal). */
 int __io_putchar(int ch);
 
-/* Optional platform hook: send a raw buffer to UART. This function is the
- * non-blocking forwarder used for actual data passthrough; it must NOT be
- * treated as a debug-only symbol. The USB->USART2 passthrough depends on
- * this remaining defined and available in release builds. */
+/* USB to Bluetooth data forwarder. This function provides non-blocking
+ * data transmission from USB CDC to UART2 (Bluetooth). It uses DMA when
+ * available and falls back to interrupt mode. This is a core data path
+ * function and must remain available in release builds. */
+void usb_bt_forward_data(const char *buf, unsigned int len);
+
+/* Legacy compatibility - deprecated, use usb_bt_forward_data instead */
 void usb_dbg_uart_send(const char *buf, unsigned int len);
 
 /* Helper to adjust log mask at runtime */
