@@ -15,13 +15,13 @@ import sys
 class FastRealtimePosturePredictor:
     """高速实时坐姿预测器"""
     
-    def __init__(self, port='/dev/cu.usbmodem142301'):
+    def __init__(self, port='/dev/cu.HC05'):
         """初始化预测器"""
         self.port = port
         self.serial_conn = None
         self.models_loaded = False
         self.last_display_time = 0
-        self.display_interval = 0.1  # 100ms更新一次显示
+        self.display_interval = 0.05  # 50ms更新一次显示，提高实时性
         
         # 加载模型
         self.load_models()
@@ -31,11 +31,16 @@ class FastRealtimePosturePredictor:
         print("📖 加载模型...")
         
         try:
+            # 使用常规数据训练模型
+            self.clf = joblib.load('models_12_sensors/svm_model.pkl')
+            self.label_encoder = joblib.load('models_12_sensors/label_encoder.pkl')
+            self.scaler = joblib.load('models_12_sensors/scaler.pkl')
+            self.pca = joblib.load('models_12_sensors/pca.pkl')
             # 使用增强数据训练的模型，具有更好的泛化能力
-            self.clf = joblib.load('models_12_sensors/svm_model_augmented.pkl')
-            self.label_encoder = joblib.load('models_12_sensors/label_encoder_augmented.pkl')
-            self.scaler = joblib.load('models_12_sensors/scaler_augmented.pkl')
-            self.pca = joblib.load('models_12_sensors/pca_augmented.pkl')
+            # self.clf = joblib.load('models_12_sensors/svm_model_augmented.pkl')
+            # self.label_encoder = joblib.load('models_12_sensors/label_encoder_augmented.pkl')
+            # self.scaler = joblib.load('models_12_sensors/scaler_augmented.pkl')
+            # self.pca = joblib.load('models_12_sensors/pca_augmented.pkl')
             
             self.models_loaded = True
             print("✅ 模型加载成功")
@@ -61,29 +66,31 @@ class FastRealtimePosturePredictor:
             return False
     
     def read_sensor_data(self):
-        """读取12个传感器数据"""
+        """读取12个传感器数据 - 基于分号分割"""
         if not self.serial_conn or not self.serial_conn.is_open:
             return None
             
         try:
+            # 读取一行数据
             if self.serial_conn.in_waiting > 0:
-                # 读取一行数据
                 line = self.serial_conn.readline().decode('utf-8').strip()
                 
-                # 移除末尾的分号
-                if line.endswith(';'):
-                    line = line[:-1]
-                
-                # 解析逗号分隔的12个数值
-                if ',' in line:
-                    values = line.split(',')
-                    if len(values) == 12:
-                        try:
-                            sensors = [int(float(v.strip())) for v in values]
-                            return sensors
-                        except ValueError:
-                            pass
-                
+                if line:
+                    # 移除末尾的分号
+                    if line.endswith(';'):
+                        line = line[:-1]
+                    
+                    # 解析逗号分隔的格式
+                    if ',' in line:
+                        values = line.split(',')
+                        if len(values) >= 12:  # 可能有多余的值
+                            try:
+                                # 只取前12个值
+                                sensors = [int(float(v.strip())) for v in values[:12]]
+                                return sensors
+                            except ValueError:
+                                pass
+                    
         except Exception as e:
             pass  # 静默处理错误，避免干扰实时性
         
@@ -132,23 +139,26 @@ class FastRealtimePosturePredictor:
         print("🪑 12传感器实时坐姿预测 (高速版)")
         print("=" * 60)
         
-        # 显示传感器数据（2排6列）
-        print("📡 传感器实时数据:")
+        # 显示传感器数据（新布局：左右分组）
+        print("📡 传感器实时数据 (新布局):")
+        print("-" * 60)
+        print("     左侧              |              右侧")
         print("-" * 60)
         
-        # 第一排: 传感器1-6
-        row1_data = []
-        for i in range(6):
-            value = sensor_data[i]
-            row1_data.append(f"S{i+1:2d}:{value:4d}")
-        print("   " + "  ".join(row1_data))
+        # 按照新布局显示：左(1,2,5,6,9,10) | 右(3,4,7,8,11,12)
+        left_sensors = [0, 1, 4, 5, 8, 9]   # 1,2,5,6,9,10
+        right_sensors = [2, 3, 6, 7, 10, 11] # 3,4,7,8,11,12
         
-        # 第二排: 传感器7-12
-        row2_data = []
-        for i in range(6, 12):
-            value = sensor_data[i]
-            row2_data.append(f"S{i+1:2d}:{value:4d}")
-        print("   " + "  ".join(row2_data))
+        for i in range(6):
+            left_idx = left_sensors[i]
+            right_idx = right_sensors[i]
+            left_val = sensor_data[left_idx]
+            right_val = sensor_data[right_idx]
+            
+            left_name = f"S{left_idx+1:2d}"
+            right_name = f"S{right_idx+1:2d}"
+            
+            print(f"   {left_name}:{left_val:4d}              |              {right_name}:{right_val:4d}")
         
         print("-" * 60)
         
@@ -161,7 +171,12 @@ class FastRealtimePosturePredictor:
         min_pressure = min(sensor_data)
         avg_pressure = total_pressure / 12
         
+        # 左右压力统计（新布局）
+        left_pressure = sum(sensor_data[i] for i in [0, 1, 4, 5, 8, 9])   # 1,2,5,6,9,10
+        right_pressure = sum(sensor_data[i] for i in [2, 3, 6, 7, 10, 11]) # 3,4,7,8,11,12
+        
         print(f"📈 压力统计: 总:{total_pressure:4d} 最大:{max_pressure:4d} 最小:{min_pressure:4d} 平均:{avg_pressure:5.1f}")
+        print(f"   左侧:{left_pressure:4d} 右侧:{right_pressure:4d} 差值:{abs(left_pressure-right_pressure):4d}")
         print(f"   非零传感器: {sum(1 for s in sensor_data if s > 0)}/12")
         
         # 显示实时性信息
@@ -194,7 +209,7 @@ class FastRealtimePosturePredictor:
         
         try:
             while True:
-                # 读取传感器数据
+                # 读取传感器数据（事件驱动，来一条处理一条）
                 sensor_data = self.read_sensor_data()
                 
                 if sensor_data is not None:
@@ -212,8 +227,10 @@ class FastRealtimePosturePredictor:
                             failed_count += 1
                     else:
                         failed_count += 1
+                        print(f"⚠️ 数据质量异常: {sensor_data}")
                 else:
-                    failed_count += 1
+                    # 没有数据时短暂休眠，避免CPU占用过高
+                    time.sleep(0.001)  # 1ms
                 
                 # 检查失败次数
                 if failed_count >= max_failures:
@@ -222,9 +239,6 @@ class FastRealtimePosturePredictor:
                     if retry != 'y':
                         break
                     failed_count = 0
-                
-                # 极短的延迟，保持高实时性
-                time.sleep(0.01)
                 
         except KeyboardInterrupt:
             print("\n🛑 用户中断预测")

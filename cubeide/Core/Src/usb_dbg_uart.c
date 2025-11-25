@@ -16,8 +16,8 @@
 
 extern UART_HandleTypeDef huart2; /* declared in main.c */
 
-/* Ring buffer size - keep moderately large to buffer bursts */
-#define USB_DBG_UART_RING_SZ 4096U
+/* Ring buffer size - increased to reduce data loss during bursts */
+#define USB_DBG_UART_RING_SZ 8192U
 static uint8_t usb_dbg_uart_ring[USB_DBG_UART_RING_SZ];
 static volatile uint32_t uart_ring_head = 0; /* next write index */
 static volatile uint32_t uart_ring_tail = 0; /* next read index */
