@@ -56,6 +56,11 @@ volatile uint8_t cdc_data_available = 0; // 表示有新数据
 // 额外诊断变量
 volatile uint32_t last_line_time_ms = 0; // 上次成功解析行的时间戳 (ms)
 
+// --- 优化：最新完整帧缓存 ---
+#define FRAME_MAX_LEN 256
+static char latest_frame[FRAME_MAX_LEN];
+static volatile uint8_t frame_ready = 0;
+
 // 坐姿预测相关变量
 static int current_posture = 1; // 默认normal
 static uint32_t prediction_count = 0; // 识别次数
@@ -69,6 +74,93 @@ static int last_displayed_posture = -1;
 static uint32_t last_displayed_prediction_count = 0;
 static uint32_t last_displayed_receive_count = 0;
 static uint8_t display_initialized = 0;
+
+// --- 优化：快速解析USB流，只保留最后一个完整帧 ---
+void fast_parse_usb_stream(void) {
+    static char line[FRAME_MAX_LEN];
+    static uint16_t pos = 0;
+    
+    while (cdc_stream_tail != cdc_stream_head) {
+        uint8_t c = cdc_stream_buf[cdc_stream_tail];
+        cdc_stream_tail = (cdc_stream_tail + 1) % CDC_STREAM_BUF_SIZE;
+        
+        if (c == ';' || c == '\n' || c == '\r') {
+            if (pos > 0) {
+                if (pos >= FRAME_MAX_LEN) pos = FRAME_MAX_LEN - 1;
+                line[pos] = '\0';
+                
+                // 检查数据格式：确保包含12个逗号分隔的数字
+                char *p = line;
+                int comma_count = 0;
+                int digit_count = 0;
+                while (*p) {
+                    if (*p == ',') comma_count++;
+                    if (*p >= '0' && *p <= '9') digit_count++;
+                    p++;
+                }
+                
+                // 只有格式正确（11个逗号分隔12个数字，且有足够数字）才处理
+                if (comma_count == 11 && digit_count > 12) {
+                    // 复制为最新帧（覆盖）
+                    strncpy(latest_frame, line, FRAME_MAX_LEN-1);
+                    latest_frame[FRAME_MAX_LEN-1] = '\0';
+                    frame_ready = 1;
+                }
+                pos = 0;
+            } else {
+                // 忽略空行
+                pos = 0;
+            }
+        } else {
+            if (pos < FRAME_MAX_LEN - 1) {
+                line[pos++] = (char)c;
+            } else {
+                // 超长则丢弃并重置
+                pos = 0;
+            }
+        }
+    }
+    
+    cdc_data_available = (cdc_stream_tail != cdc_stream_head) ? 1 : 0;
+}
+
+// --- 优化：解析最新帧为传感器数据 ---
+int parse_latest_frame_to_sensors(uint32_t sensor_values[]) {
+    if (!frame_ready) return 0;
+    frame_ready = 0; // consume
+    
+    char *p = latest_frame;
+    // 找第一个数字字符
+    while (*p && !((*p >= '0' && *p <= '9') || *p == '-' )) p++;
+    if (!*p) return 0;
+    
+    // 解析 up to 12 ints - 使用更高效的atoi实现
+    for (int i = 0; i < 12; ++i) {
+        // 快速整数解析：手动实现atoi
+        int sign = 1;
+        int val = 0;
+        if (*p == '-') { sign = -1; ++p; }
+        uint8_t any = 0;
+        while (*p >= '0' && *p <= '9') {
+            val = val * 10 + (*p - '0');
+            ++p;
+            any = 1;
+        }
+        if (!any) {
+            // 解析失败，恢复frame_ready以便下次重试
+            frame_ready = 1;
+            return 0; 
+        }
+        sensor_values[i] = (uint32_t)(val * sign);
+        // 跳过分隔符
+        while (*p && (*p == ',' || *p == ' ' || *p == '\t')) ++p;
+    }
+    
+    // 更新统计
+    last_line_time_ms = HAL_GetTick();
+    data_receive_count++;
+    return 1;
+}
 
 void display_posture_prediction(void) {
   char buf[32];
@@ -141,87 +233,17 @@ void display_posture_prediction(void) {
     last_data_count = data_receive_count;
     last_rate_update = current_time;
   }
-
 }
 
+// --- 保留原有接口，调用优化版本 ---
 int parse_latest_sensor_data(uint32_t sensor_values[]){
-
-  static char line_buf[128];
-  static int line_pos = 0;
-  
-  // 激进优化：一次性处理所有可用数据，彻底清空缓冲区
-  uint32_t available = (cdc_stream_head >= cdc_stream_tail) ? 
-                       (cdc_stream_head - cdc_stream_tail) : 
-                       (CDC_STREAM_BUF_SIZE - cdc_stream_tail + cdc_stream_head);
-  
-  if (available == 0) return 0;
-  
-  // 使用大栈缓冲区处理所有数据
-  const uint32_t MAX_CHUNK = 512;  // 最大512字节栈空间
-  uint8_t tmp[MAX_CHUNK];
-  uint32_t copied = 0;
-  
-  while (cdc_stream_tail != cdc_stream_head && copied < MAX_CHUNK) {
-    tmp[copied++] = cdc_stream_buf[cdc_stream_tail];
-    cdc_stream_tail = (cdc_stream_tail + 1) % CDC_STREAM_BUF_SIZE;
-  }
-
-  int found_data = 0;
-  
-  if (copied > 0) {
-    for (uint32_t i = 0; i < copied; ++i) {
-      char ch = (char)tmp[i];
-      
-      if (ch == '\r') continue; // 忽略回车
-      
-      if (ch == ';' || ch == '\n') {
-        // 遇到结束符，解析当前行
-        if (line_pos > 0) {
-          line_buf[line_pos] = '\0';
-          
-          // 解析12个逗号分隔的数值
-          char *p = line_buf;
-          char *endptr = NULL;
-          int count = 0;
-          uint32_t temp_values[12];
-          
-          while (*p != '\0' && count < 12) {
-            unsigned long v = strtoul(p, &endptr, 10);
-            if (p == endptr) break;
-            
-            temp_values[count] = (uint32_t)v;
-            count++;
-            p = endptr;
-            
-            while (*p == ',') p++;
-          }
-          
-          // 如果正好12个数据，保存并返回
-          if (count == 12) {
-            for (int i = 0; i < 12; i++) {
-              sensor_values[i] = temp_values[i];
-            }
-            found_data = 1;
-            last_line_time_ms = HAL_GetTick();
-            data_receive_count++; // 增加接收计数
-          }
-          
-          line_pos = 0; // 重置行缓冲
-        }
-      } else {
-        // 添加字符到行缓冲
-        if (line_pos < 127) {
-          line_buf[line_pos++] = ch;
-        } else {
-          line_pos = 0; // 溢出则重置
-        }
-      }
-    }
-  }
-
-  cdc_data_available = (cdc_stream_tail != cdc_stream_head) ? 1 : 0;
-  return found_data;
+    // 先尝试快速解析流
+    fast_parse_usb_stream();
+    
+    // 然后尝试解析最新帧
+    return parse_latest_frame_to_sensors(sensor_values);
 }
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -322,24 +344,22 @@ int main(void) {
     // USB Host处理
     MX_USB_HOST_Process();
     
-    // 高频解析传感器数据，减少延迟（每20ms解析一次）
-    static uint32_t last_parse_time = 0;
-    if ((current_time - last_parse_time) >= 20) {
-      last_parse_time = current_time;
-      uint32_t sensor_values[12];
-      parse_latest_sensor_data(sensor_values); // 只需要解析来更新计数
-    }
+    // --- 优化：快速解析USB字节流，只保留最新帧 ---
+    fast_parse_usb_stream();
     
     // 数据驱动的预测模式：永远只处理最新数据，添加预测间隔限制
     static uint32_t last_prediction_time = 0;
-    static const uint32_t MIN_PREDICTION_INTERVAL_MS = 50; // 最小预测间隔50ms
+    static const uint32_t MIN_PREDICTION_INTERVAL_MS = 100; // 最小预测间隔100ms
+    static uint32_t last_debug_print = 0;
+    static uint32_t successful_predictions = 0;
+    static uint32_t failed_predictions = 0;
     
     if (!prediction_in_progress && (current_time - last_prediction_time >= MIN_PREDICTION_INTERVAL_MS)) {
       prediction_in_progress = 1;
       
       uint32_t sensor_values[12];
-      // 只要有新数据就预测，但每次都只取最新的一条
-      if (parse_latest_sensor_data(sensor_values)) {
+      // 只有当新的完整帧到达时才解析并预测
+      if (parse_latest_frame_to_sensors(sensor_values)) {
         // 使用静态数组避免重复栈分配
         static float sensor_data[12];
         for (int i = 0; i < 12; i++) {
@@ -349,10 +369,24 @@ int main(void) {
         // 调用SVM预测函数
         current_posture = predict_posture(sensor_data);
         prediction_count++;
+        successful_predictions++;
         last_prediction_time = current_time;
+      } else {
+        failed_predictions++;
       }
       
       prediction_in_progress = 0;
+      
+      // 每10秒输出一次统计信息（用于调试）
+      if (current_time - last_debug_print >= 10000) {
+        char debug_buf[64];
+        int total = successful_predictions + failed_predictions;
+        int success_rate = total > 0 ? (successful_predictions * 100 / total) : 0;
+        snprintf(debug_buf, sizeof(debug_buf), "Debug: %lu/%d (%d%%)", successful_predictions, total, success_rate);
+        // 在LCD上显示调试信息（可选）
+        // LCD_DrawString(0, 220, debug_buf, WHITE, DARK_BLUE);
+        last_debug_print = current_time;
+      }
     }
     
     // 每100ms更新LCD显示（降低显示更新频率）
@@ -400,7 +434,6 @@ void USBH_CDC_ReceiveCallback(USBH_HandleTypeDef *phost) {
 }
 
 /* USER CODE END CDC_HANDLERS */
-
 
 // 系统配置函数
 void SystemClock_Config(void) {
@@ -474,7 +507,6 @@ void MX_SPI2_Init(void) {
     Error_Handler();
   }
 }
-
 
 /**
   * @brief USART2 Initialization Function
@@ -584,4 +616,3 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
     uart_tx_sending_len = 0;
   }
 }
-

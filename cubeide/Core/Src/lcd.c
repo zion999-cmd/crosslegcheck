@@ -359,7 +359,7 @@ void Gui_DrawPoint(uint16_t x, uint16_t y, uint16_t color) {
 void LCD_DrawNumber(uint16_t x, uint16_t y, uint32_t number, uint16_t color,
                     uint16_t bg_color) {
   char num_str[12]; // 足够存放32位数字
-  sprintf(num_str, "%lu", number);
+  sprintf(num_str, "%u", (unsigned int)number);
   LCD_DrawString(x, y, num_str, color, bg_color);
 }
 
@@ -655,7 +655,7 @@ void LCD_DisplaySensorValues(const uint16_t* matrix, const uint16_t* sensor_indi
 
     // 将数字绘制为字符串
     char buf[16];
-    sprintf(buf, "%u", val);
+    sprintf(buf, "%u", (unsigned int)val);
     // LCD_DrawString 在 lcd.h 中已声明，假设实现存在
     LCD_DrawString(tx + 1, ty + 1, buf, txt_color, bg);
   }

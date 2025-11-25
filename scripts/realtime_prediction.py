@@ -11,17 +11,26 @@ import joblib
 import numpy as np
 import os
 import sys
+import csv
+import threading
+from datetime import datetime
+import argparse
 
 class FastRealtimePosturePredictor:
     """高速实时坐姿预测器"""
     
-    def __init__(self, port='/dev/cu.HC05'):
+    def __init__(self, port='/dev/cu.usbmodem142301', save_data=False):
         """初始化预测器"""
         self.port = port
         self.serial_conn = None
         self.models_loaded = False
         self.last_display_time = 0
         self.display_interval = 0.05  # 50ms更新一次显示，提高实时性
+        
+        # 数据保存相关
+        self.save_data = save_data
+        self.saved_data = []
+        self.filename = None
         
         # 加载模型
         self.load_models()
@@ -122,6 +131,38 @@ class FastRealtimePosturePredictor:
         except Exception as e:
             return None
     
+    def setup_data_saving(self):
+        """设置数据保存"""
+        if not self.save_data:
+            return
+        
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.filename = f"data/12_sensor_realtime_{timestamp}.csv"
+        os.makedirs("data", exist_ok=True)
+        
+        # 写入CSV头
+        with open(self.filename, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["label"] + [f"s{i+1}" for i in range(12)])
+        
+        print(f"📊 数据将保存到: {self.filename}")
+    
+    def save_data_point(self, label, sensor_data):
+        """保存单个数据点"""
+        if not self.save_data:
+            return
+        
+        # 检查是否与上一个数据相同（防重复策略）
+        if self.saved_data and self.saved_data[-1][1:] == sensor_data:
+            return
+        
+        # 保存数据
+        with open(self.filename, "a", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow([label] + sensor_data)
+        
+        self.saved_data.append([label] + sensor_data)
+    
     def display_prediction_fast(self, sensor_data, prediction):
         """高速显示预测结果"""
         current_time = time.time()
@@ -182,6 +223,10 @@ class FastRealtimePosturePredictor:
         # 显示实时性信息
         print(f"⚡ 更新频率: {1/self.display_interval:.1f}Hz")
         
+        # 显示已保存数据条数
+        if self.save_data:
+            print(f"💾 已保存数据: {len(self.saved_data)} 条")
+        
         print(f"\n💡 按 Ctrl+C 可随时停止预测")
         print("=" * 60)
         
@@ -194,6 +239,9 @@ class FastRealtimePosturePredictor:
             return
             
         print("🚀 启动高速实时坐姿预测")
+        
+        # 设置数据保存
+        self.setup_data_saving()
         
         # 连接传感器
         if not self.connect_sensor():
@@ -219,6 +267,10 @@ class FastRealtimePosturePredictor:
                         prediction = self.predict_posture(sensor_data)
                         
                         if prediction:
+                            # 保存数据（如果启用）
+                            if self.save_data:
+                                self.save_data_point(prediction, sensor_data)
+                            
                             # 显示结果
                             self.display_prediction_fast(sensor_data, prediction)
                             failed_count = 0
@@ -249,14 +301,28 @@ class FastRealtimePosturePredictor:
             if self.serial_conn and self.serial_conn.is_open:
                 self.serial_conn.close()
                 print("🔌 传感器连接已关闭")
+            
+            # 显示保存的数据统计
+            if self.save_data and self.filename:
+                print(f"💾 数据已保存: {self.filename}")
+                print(f"   共 {len(self.saved_data)} 条数据")
 
 def main():
     """主函数"""
+    # 解析命令行参数
+    parser = argparse.ArgumentParser(description="12传感器高速实时坐姿预测系统")
+    parser.add_argument("--port", default="/dev/cu.usbmodem142301", 
+                       help="传感器串口地址 (默认: /dev/cu.usbmodem142301)")
+    parser.add_argument("--save", action="store_true", 
+                       help="保存预测数据和标签到CSV文件")
+    
+    args = parser.parse_args()
+    
     print("🪑 12传感器高速实时坐姿预测系统")
     print("=" * 50)
     
     # 创建预测器
-    predictor = FastRealtimePosturePredictor()
+    predictor = FastRealtimePosturePredictor(port=args.port, save_data=args.save)
     
     # 运行实时预测
     predictor.run_realtime_prediction()

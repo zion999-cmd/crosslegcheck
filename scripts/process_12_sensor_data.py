@@ -64,9 +64,9 @@ def process_sensor_data():
         # 随机打乱
         label_data_shuffled = label_data.sample(frac=1, random_state=42).reset_index(drop=True)
         
-        # 取前1000条作为测试集，其余作为训练集
-        test_subset = label_data_shuffled.head(1000)
-        train_subset = label_data_shuffled.tail(len(label_data_shuffled) - 1000)
+        # 取前3000条作为测试集，其余作为训练集
+        test_subset = label_data_shuffled.head(3000)
+        train_subset = label_data_shuffled.tail(len(label_data_shuffled) - 3000)
         
         test_data.append(test_subset)
         train_data.append(train_subset)
