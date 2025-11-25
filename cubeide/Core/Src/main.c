@@ -216,8 +216,9 @@ void display_posture_prediction(void) {
   
   // 数据状态（每500ms）
   static uint32_t last_status_update = 0;
-  static int data_available = 0;
   if (current_time - last_status_update >= 500) {
+    // 使用frame_ready和cdc_data_available来判断数据状态
+    int data_available = (frame_ready || cdc_data_available);
     snprintf(buf, sizeof(buf), "%s", data_available ? "Ready" : "Wait");
     LCD_DrawString(70, 160, buf, GREEN, DARK_BLUE);
     last_status_update = current_time;

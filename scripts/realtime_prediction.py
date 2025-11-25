@@ -19,7 +19,7 @@ import argparse
 class FastRealtimePosturePredictor:
     """高速实时坐姿预测器"""
     
-    def __init__(self, port='/dev/cu.usbmodem142301', save_data=False):
+    def __init__(self, port='/dev/cu.HC05', save_data=False):
         """初始化预测器"""
         self.port = port
         self.serial_conn = None
