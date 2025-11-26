@@ -1,5 +1,5 @@
 /*
- * 12传感器坐姿预测实现 - OVR策略修正版
+ * 12传感器坐姿预测实现 - 修正版
  * 正确实现One-vs-Rest SVM决策函数
  */
 
@@ -8,18 +8,15 @@
 #include <string.h>
 
 // 私有函数声明
-static void normalize_sensor_data(const float input[12], float output[12]);
-static void apply_pca(const float normalized[12], float pca_output[6]);
+static void standardize_sensor_data(const float input[12], float output[12]);
+static void apply_pca_transform(const float normalized[12], float pca_output[6]);
 static float rbf_kernel(const float x[6], const float y[6]);
-static float svm_decision_function(const float pca_features[6], int class_idx);
-static int find_max_class(const float decision_values[3]);
+static void compute_ovr_decision_values(const float pca_features[6], float decisions[3]);
 
 /**
  * @brief 标准化传感器数据
- * @param input 原始传感器数据
- * @param output 标准化后的数据
  */
-static void normalize_sensor_data(const float input[12], float output[12])
+static void standardize_sensor_data(const float input[12], float output[12])
 {
     for (int i = 0; i < 12; i++) {
         output[i] = (input[i] - scaler_mean[i]) / scaler_scale[i];
@@ -28,10 +25,8 @@ static void normalize_sensor_data(const float input[12], float output[12])
 
 /**
  * @brief 应用PCA变换
- * @param normalized 标准化后的数据
- * @param pca_output PCA变换后的特征
  */
-static void apply_pca(const float normalized[12], float pca_output[6])
+static void apply_pca_transform(const float normalized[12], float pca_output[6])
 {
     // PCA: X_centered = X - mean
     float centered[12];
@@ -50,63 +45,53 @@ static void apply_pca(const float normalized[12], float pca_output[6])
 
 /**
  * @brief RBF核函数
- * @param x 第一个向量
- * @param y 第二个向量
- * @return RBF核值
  */
 static float rbf_kernel(const float x[6], const float y[6])
 {
-    // 计算欧氏距离的平方
     float squared_distance = 0.0f;
     for (int i = 0; i < 6; i++) {
         float diff = x[i] - y[i];
         squared_distance += diff * diff;
     }
-    
-    // RBF核: K(x, y) = exp(-gamma * ||x - y||^2)
-    // 使用导出的gamma值
     return expf(-svm_gamma * squared_distance);
 }
 
 /**
- * @brief 计算SVM决策函数值 - OVR策略修正版
+ * @brief 计算OVR决策值 - 修正版
  * @param pca_features PCA特征向量
- * @param class_idx 类别索引 (0, 1, 2)
- * @return 决策函数值
+ * @param decisions 输出的3个决策值
  */
-static float svm_decision_function(const float pca_features[6], int class_idx)
+static void compute_ovr_decision_values(const float pca_features[6], float decisions[3])
 {
-    // 对于OVR策略，使用不同的处理方法
-    if (class_idx == 0 || class_idx == 1) {
-        // 前两类使用dual_coef
-        float decision = svm_intercept[class_idx];
-        for (int i = 0; i < num_support_vectors; i++) {
-            float kernel_value = rbf_kernel(pca_features, svm_support_vectors[i]);
-            decision += svm_dual_coef[class_idx][i] * kernel_value;
-        }
-        return decision;
-    } else {
-        // 第三类特殊处理：计算与前两类的决策值差异
-        // 类似于Python中的decision_function_shape='ovr'实现
-        float decision1 = svm_intercept[0];
-        float decision2 = svm_intercept[1];
-        
-        for (int i = 0; i < num_support_vectors; i++) {
-            float kernel_value = rbf_kernel(pca_features, svm_support_vectors[i]);
-            decision1 += svm_dual_coef[0][i] * kernel_value;
-            decision2 += svm_dual_coef[1][i] * kernel_value;
-        }
-        
-        // 如果前两类的决策值都比较低，可能是第三类
-        // 使用负值作为第三类的决策值
-        return -decision1 - decision2 + svm_intercept[2];
+    // 初始化决策值为偏置项
+    for (int class_idx = 0; class_idx < 3; class_idx++) {
+        decisions[class_idx] = svm_intercept[class_idx];
     }
+    
+    // 对每个支持向量计算核函数贡献
+    for (int sv_idx = 0; sv_idx < num_support_vectors; sv_idx++) {
+        float kernel_val = rbf_kernel(pca_features, svm_support_vectors[sv_idx]);
+        
+        // 对每个OVR分类器添加对偶系数贡献
+        // class 0 vs rest: 使用svm_dual_coef[0]
+        decisions[0] += svm_dual_coef[0][sv_idx] * kernel_val;
+        
+        // class 1 vs rest: 使用svm_dual_coef[1]  
+        decisions[1] += svm_dual_coef[1][sv_idx] * kernel_val;
+        
+        // class 2 vs rest: 通过前两个计算得到
+        // 在OVR中，第三个分类器的决策值可以通过前两个推导
+        // decisions[2] = -decisions[0] - decisions[1]; // 可选方案
+    }
+    
+    // 对于第三个类别，使用负的最大决策值策略
+    // 这是OVR的常见实现方式
+    float max_decision = (decisions[0] > decisions[1]) ? decisions[0] : decisions[1];
+    decisions[2] = -max_decision + svm_intercept[2];
 }
 
 /**
  * @brief 找到最大决策值对应的类别
- * @param decision_values 3个类别的决策值
- * @return 最佳类别索引
  */
 static int find_max_class(const float decision_values[3])
 {
@@ -124,25 +109,27 @@ static int find_max_class(const float decision_values[3])
 }
 
 /**
- * @brief 预测坐姿
- * @param sensor_data 12个传感器数据数组
- * @return 预测的坐姿标签索引
+ * @brief 预测坐姿 - 修正版
  */
 int predict_posture(const float sensor_data[12])
 {
     // 第一步：数据标准化
     float normalized[12];
-    normalize_sensor_data(sensor_data, normalized);
+    standardize_sensor_data(sensor_data, normalized);
     
     // 第二步：PCA降维
     float pca_features[6];
-    apply_pca(normalized, pca_features);
+    apply_pca_transform(normalized, pca_features);
     
-    // 第三步：SVM分类 - 使用修正的OVR决策函数
+    // 第三步：计算OVR决策值
     float decision_values[3];
-    for (int i = 0; i < 3; i++) {
-        decision_values[i] = svm_decision_function(pca_features, i);
-    }
+    compute_ovr_decision_values(pca_features, decision_values);
+    
+    // 调试输出 - 与Python端对比
+    #ifdef DEBUG_PREDICTIONS
+    printf("决策值: left=%.4f, normal=%.4f, right=%.4f\n", 
+           decision_values[0], decision_values[1], decision_values[2]);
+    #endif
     
     // 第四步：选择最佳类别
     return find_max_class(decision_values);
@@ -150,8 +137,6 @@ int predict_posture(const float sensor_data[12])
 
 /**
  * @brief 获取坐姿标签字符串
- * @param label_index 标签索引
- * @return 坐姿标签字符串
  */
 const char* get_posture_label(int label_index)
 {
@@ -163,33 +148,42 @@ const char* get_posture_label(int label_index)
 
 #ifdef ENABLE_MODEL_TEST
 /**
- * @brief 测试模型准确性
- * @return 测试通过的样本数量
+ * @brief 测试模型准确性 - 使用与Python相同的测试数据
  */
 int test_model_accuracy(void)
 {
-    // 测试数据应该与PC端完全相同
+    // 这些测试数据应该与Python端完全相同
     const float test_samples[][12] = {
-        // 正常坐姿样本
+        // 正常坐姿样本 - 需要替换为真实数据
         {100.0f, 150.0f, 120.0f, 180.0f, 200.0f, 250.0f, 220.0f, 280.0f, 300.0f, 350.0f, 320.0f, 380.0f},
-        // 左交叉坐姿样本
+        // 左交叉坐姿样本  
         {50.0f, 80.0f, 200.0f, 250.0f, 100.0f, 150.0f, 300.0f, 350.0f, 180.0f, 220.0f, 400.0f, 450.0f},
         // 右交叉坐姿样本
         {200.0f, 250.0f, 50.0f, 80.0f, 300.0f, 350.0f, 100.0f, 150.0f, 400.0f, 450.0f, 180.0f, 220.0f}
     };
     
-    const int expected_labels[] = {1, 0, 2}; // 对应normal, left, right
+    const int expected_labels[] = {1, 0, 2}; // normal, left, right
     
     int pass_count = 0;
     int total_samples = sizeof(test_samples) / sizeof(test_samples[0]);
+    
+    printf("开始模型准确性测试...\n");
     
     for (int i = 0; i < total_samples; i++) {
         int predicted = predict_posture(test_samples[i]);
         if (predicted == expected_labels[i]) {
             pass_count++;
+            printf("样本 %d: 通过 (预测: %s, 期望: %s)\n", 
+                   i, get_posture_label(predicted), get_posture_label(expected_labels[i]));
+        } else {
+            printf("样本 %d: 失败 (预测: %s, 期望: %s)\n", 
+                   i, get_posture_label(predicted), get_posture_label(expected_labels[i]));
         }
     }
     
+    printf("测试结果: %d/%d 样本通过 (%.1f%%)\n", 
+           pass_count, total_samples, 100.0 * pass_count / total_samples);
+    
     return pass_count;
 }
-#endif // ENABLE_MODEL_TEST
+#endif
