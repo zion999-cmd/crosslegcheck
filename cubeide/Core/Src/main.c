@@ -22,7 +22,8 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include "posture_model.h"
-#include "posture_prediction.h"
+
+
 /* USER CODE END Includes */
 
 /* Private variables ---------------------------------------------------------*/
@@ -37,7 +38,7 @@ volatile uint8_t dma_transfer_complete = 1;
 uint8_t CDC_RX_Buffer[512];
 
 // UART发送缓冲区 - 避免在USB中断中直接调用UART函数
-#define UART_TX_BUF_SIZE 512
+#define UART_TX_BUF_SIZE 1024
 uint8_t uart_tx_buffer[UART_TX_BUF_SIZE];
 volatile uint32_t uart_tx_head = 0;
 volatile uint32_t uart_tx_tail = 0;
@@ -60,6 +61,39 @@ volatile uint32_t last_line_time_ms = 0; // 上次成功解析行的时间戳 (m
 #define FRAME_MAX_LEN 256
 static char latest_frame[FRAME_MAX_LEN];
 static volatile uint8_t frame_ready = 0;
+
+// 蓝牙调试输出函数
+void bluetooth_printf(const char *format, ...) {
+    char buffer[1024]; // 增加缓冲区大小
+    va_list args;
+    va_start(args, format);
+    int len = vsnprintf(buffer, sizeof(buffer) - 2, format, args); // 留2字节给\r\n
+    va_end(args);
+    
+    if (len > 0) {
+        // 确保不会溢出
+        if (len > sizeof(buffer) - 3) len = sizeof(buffer) - 3;
+        
+        // 添加换行
+        buffer[len] = '\r';
+        buffer[len + 1] = '\n';
+        buffer[len + 2] = '\0';
+        
+        // 放入UART发送缓冲区
+        for (int i = 0; i < len + 2; i++) {
+            uint32_t next = (uart_tx_head + 1) % UART_TX_BUF_SIZE;
+            if (next != uart_tx_tail) {
+                uart_tx_buffer[uart_tx_head] = buffer[i];
+                uart_tx_head = next;
+            } else {
+                break; // 缓冲区满
+            }
+        }
+    }
+}
+
+// 调试标志
+uint8_t debug_enabled = 1; // 改为全局变量，以便其他文件访问
 
 // 坐姿预测相关变量
 static int current_posture = 1; // 默认normal
@@ -129,6 +163,9 @@ int parse_latest_frame_to_sensors(uint32_t sensor_values[]) {
     if (!frame_ready) return 0;
     frame_ready = 0; // consume
     
+    // 调试输出：打印原始接收到的帧
+    // bluetooth_printf("Raw frame: %s", latest_frame);
+    
     char *p = latest_frame;
     // 找第一个数字字符
     while (*p && !((*p >= '0' && *p <= '9') || *p == '-' )) p++;
@@ -152,6 +189,8 @@ int parse_latest_frame_to_sensors(uint32_t sensor_values[]) {
             return 0; 
         }
         sensor_values[i] = (uint32_t)(val * sign);
+        // 调试输出解析后的值
+        // bluetooth_printf("Parsed[%d]: %lu", i, sensor_values[i]); 
         // 跳过分隔符
         while (*p && (*p == ',' || *p == ' ' || *p == '\t')) ++p;
     }
@@ -361,14 +400,21 @@ int main(void) {
       uint32_t sensor_values[12];
       // 只有当新的完整帧到达时才解析并预测
       if (parse_latest_frame_to_sensors(sensor_values)) {
+        // 测试数据
+        uint32_t tmpArr[12] = {0, 0, 400, 600, 0, 0, 500, 400, 500, 500, 500, 500};
+        // uint32_t tmpArr[12] = {400, 600, 0, 0, 600, 400, 300, 200, 500, 500, 500, 500};
+        // uint32_t tmpArr[12] = {350, 400, 400, 380, 500, 400, 500, 400, 500, 500, 500, 500};
+        memcpy(sensor_values, tmpArr, sizeof(tmpArr));
+
         // 使用静态数组避免重复栈分配
         static float sensor_data[12];
+
         for (int i = 0; i < 12; i++) {
           sensor_data[i] = (float)sensor_values[i];
         }
         
         // 调用SVM预测函数
-        current_posture = predict_posture(sensor_data);
+        current_posture = predict_posture_svm(sensor_data);
         prediction_count++;
         successful_predictions++;
         last_prediction_time = current_time;
@@ -380,13 +426,13 @@ int main(void) {
       
       // 每10秒输出一次统计信息（用于调试）
       if (current_time - last_debug_print >= 10000) {
-        char debug_buf[64];
-        int total = successful_predictions + failed_predictions;
-        int success_rate = total > 0 ? (successful_predictions * 100 / total) : 0;
-        snprintf(debug_buf, sizeof(debug_buf), "Debug: %lu/%d (%d%%)", successful_predictions, total, success_rate);
-        // 在LCD上显示调试信息（可选）
-        // LCD_DrawString(0, 220, debug_buf, WHITE, DARK_BLUE);
-        last_debug_print = current_time;
+      //   char debug_buf[64];
+      //   int total = successful_predictions + failed_predictions;
+      //   int success_rate = total > 0 ? (successful_predictions * 100 / total) : 0;
+      //   snprintf(debug_buf, sizeof(debug_buf), "Debug: %lu/%d (%d%%)", successful_predictions, total, success_rate);
+      //   // 在LCD上显示调试信息（可选）
+      //   // LCD_DrawString(0, 220, debug_buf, WHITE, DARK_BLUE);
+      //   last_debug_print = current_time;
       }
     }
     
@@ -403,21 +449,21 @@ int main(void) {
 }
 
 /* USER CODE BEGIN CDC_HANDLERS */
-// CDC接收回调函数 - 快速转发并处理数据
+// CDC接收回调函数 - 快速处理数据（注释掉UART转发）
 void USBH_CDC_ReceiveCallback(USBH_HandleTypeDef *phost) {
   uint32_t rx_len = USBH_CDC_GetLastReceivedDataSize(phost);
   if (rx_len > 0) {
-    /* 将数据放入UART发送缓冲区，在主循环中处理 */
+    /* 注释掉：将数据放入UART发送缓冲区（避免传感器数据干扰调试信息） */
+    // for (uint32_t i = 0; i < rx_len; i++) {
+    //   uint32_t next = (uart_tx_head + 1) % 512;
+    //   if (next != uart_tx_tail) {  // 缓冲区未满
+    //     uart_tx_buffer[uart_tx_head] = CDC_RX_Buffer[i];
+    //     uart_tx_head = next;
+    //   }
+    // }
     
-    for (uint32_t i = 0; i < rx_len; i++) {
-      uint32_t next = (uart_tx_head + 1) % 512;
-      if (next != uart_tx_tail) {  // 缓冲区未满
-        uart_tx_buffer[uart_tx_head] = CDC_RX_Buffer[i];
-        uart_tx_head = next;
-      }
-    }
     
-    /* 同时将数据放入环形缓冲供解析使用 */
+    /* 将数据放入环形缓冲供解析使用 */
     for (uint32_t i = 0; i < rx_len; i++) {
       uint32_t next = (cdc_stream_head + 1) % CDC_STREAM_BUF_SIZE;
       if (next == cdc_stream_tail) {

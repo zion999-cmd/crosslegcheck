@@ -96,7 +96,8 @@ def train_svm_model(X_train, y_train):
     print("\n🤖 训练SVM模型...")
     
     # 创建SVM分类器
-    clf = svm.SVC(kernel='rbf', C=1.0, gamma='scale', random_state=42)
+    clf = svm.SVC(kernel='linear', C=1.0, gamma=0.01, random_state=42)
+    # clf = svm.SVC(kernel='rbf', C=1.0, gamma=0.01, random_state=42)
     
     # 训练模型
     clf.fit(X_train, y_train)

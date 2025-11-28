@@ -1,183 +1,39 @@
- // main_A_minimal.c
-// Minimal patch: fast-last-frame parsing + reduced LCD/UART frequency
-// 假设你的原main.c的其他函数/变量声明都存在（例如 sensor_buffer[], classify_posture(), display_posture_prediction() 等）
+使用说明（必须读）
 
-#include "main.h"
-#include "usb_device.h" // 你工程的usb头
-#include "usbd_cdc_if.h"
-#include "string.h"
-#include "stdio.h"
-#include "stdbool.h"
+我把每个版本命名为 main_A_minimal.c、main_B_perf.c、main_C_freertos.c、main_D_hybrid.c。请把你工程 main.c 做备份后，用对应版本替换并编译测试。
 
-// ----- 保留：你的原变量名 -----
-extern UART_HandleTypeDef huart1; // 用于HC-05发送 (替换为你的句柄名)
-volatile uint32_t sensor_buffer[12]; // 原有12路缓存
-volatile uint32_t lastOutput = 0;
-#define OUTPUT_INTERVAL_MS 50  // 预测间隔，不动的话保留
+USB CDC：代码里假设你已有的 CDC 接收回调会把接收的字节写入 usb_ring_buf[]，并且存在 usb_ring_head/usb_ring_tail。如果你当前实现回调函数名不同（比如 CDC_Receive_FS），只需在你的回调中调用 usb_push_bytes() 即可；我在每个版本注释处说明。
 
-// ----- 新增：USB 字节环形缓冲（最简单） -----
-#define USB_RING_SIZE 1024
-static uint8_t usb_ring_buf[USB_RING_SIZE];
-static volatile uint16_t usb_ring_head = 0, usb_ring_tail = 0;
+UART -> HC-05：代码使用 HAL_UART_Transmit() 或者 HAL_UART_Transmit_DMA()（按版本不同）。如果你的蓝牙串口句柄不是 huart1，请替换为你工程中实际的串口句柄名。
 
-// 最新完整帧缓存（CSV样例: "label, v1,v2,...,v12;" 或 "v1,v2,...,v12;"）
-#define FRAME_MAX_LEN 256
-static char latest_frame[FRAME_MAX_LEN];
-static volatile bool frame_ready = false;
+SVM 推理 / 标定表：我没有更改你现有的 mapADCtoGram() 或 svm_predict() 接口（如果你用 SVM，请把你的推理函数名 svm_predict() 按需替换）。版本中保留 classify_posture() 作示例阈值分类；如你用 SVM，直接在 do_prediction() 中调用你的 SVM 接口并返回结果字符串/枚举即可。
 
-// LCD / UART 频率控制
-static uint32_t last_display_ms = 0;
-static uint32_t last_bt_tx_ms = 0;
-const uint32_t DISPLAY_INTERVAL_MS = 500;  // 每500ms刷新LCD（可调）
-const uint32_t BT_TX_INTERVAL_MS   = 200;  // 每200ms发一次蓝牙结果（可调）
+变量名：我保留 sensor_buffer、display_posture_prediction()、parse_latest_sensor_data()（或 parse_sensor_frame()）等名字；如果你工程里名字完全一样，能直接替换。
 
-// ----------------- usb_push_bytes: 由你的 CDC 回调调用 -----------------
-// 请在你的 USB CDC Rx 回调中调用 usb_push_bytes(buf, len)
-void usb_push_bytes(uint8_t *data, uint16_t len) {
-    for (uint16_t i = 0; i < len; ++i) {
-        uint16_t next = (usb_ring_head + 1) % USB_RING_SIZE;
-        if (next != usb_ring_tail) { // 有空间
-            usb_ring_buf[usb_ring_head] = data[i];
-            usb_ring_head = next;
-        } else {
-            // 环形缓冲满：丢掉 oldest
-            usb_ring_tail = (usb_ring_tail + 1) % USB_RING_SIZE;
-            usb_ring_buf[usb_ring_head] = data[i];
-            usb_ring_head = (usb_ring_head + 1) % USB_RING_SIZE;
-        }
-    }
-}
 
-// ----------------- fast parser: 只保留最后一个完整帧 -----------------
-static void fast_parse_usb_stream(void) {
-    // 维护一个临时line buffer，遇到 ';' 就把这条frame复制到 latest_frame（覆盖旧的）
-    static char line[FRAME_MAX_LEN];
-    static uint16_t pos = 0;
-    while (usb_ring_tail != usb_ring_head) {
-        uint8_t c = usb_ring_buf[usb_ring_tail];
-        usb_ring_tail = (usb_ring_tail + 1) % USB_RING_SIZE;
-        if (c == ';' || c == '\n') {
-            if (pos > 0) {
-                if (pos >= FRAME_MAX_LEN) pos = FRAME_MAX_LEN - 1;
-                line[pos] = '\0';
-                // 复制为最新帧（覆盖）
-                strncpy((char*)latest_frame, line, FRAME_MAX_LEN-1);
-                latest_frame[FRAME_MAX_LEN-1] = '\0';
-                frame_ready = true;
-                pos = 0;
-            } else {
-                // 忽略空行
-                pos = 0;
-            }
-        } else {
-            if (pos < FRAME_MAX_LEN - 1) {
-                line[pos++] = (char)c;
-            } else {
-                // 超长则丢弃并重置
-                pos = 0;
-            }
-        }
-    }
-}
 
-// ----------------- parse frame into sensor_buffer -----------------
-// 期望 latest_frame 内容类似: "100,200,300,...,1200" 或 "label,100,200,..."
-// 解析时尽量用简单、快速的整数转换（避免 strtol 每次解析高开销）
-static bool parse_latest_frame_to_sensors(void) {
-    if (!frame_ready) return false;
-    frame_ready = false; // consume
+最后说明与测试流程建议（强烈建议按此做）
 
-    char *p = latest_frame;
-    // 忽略可能的label(若存在非数字开头)
-    // 找第一个数字字符
-    while (*p && !((*p >= '0' && *p <= '9') || *p == '-' )) p++;
-    if (!*p) return false;
+备份：先备份你现在的 main.c（cp main.c main.c.bak）。
 
-    // 解析 up to 12 ints
-    for (int i = 0; i < 12; ++i) {
-        // parse integer quickly: manual atoi
-        int sign = 1;
-        int val = 0;
-        if (*p == '-') { sign = -1; ++p; }
-        bool any = false;
-        while (*p >= '0' && *p <= '9') {
-            val = val * 10 + (*p - '0');
-            ++p;
-            any = true;
-        }
-        if (!any) return false; // parse error
-        sensor_buffer[i] = (uint32_t)(val * sign);
-        // skip separators (',' ' ' '\t')
-        while (*p && (*p == ',' || *p == ' ' || *p == '\t')) ++p;
-    }
-    return true;
-}
+替换测试：
 
-// ----------------- prediction wrapper -----------------
-static void do_prediction_and_handle(void) {
-    // 这里调用你的分类函数
-    // 如果你运行 SVM 请替换 classify_posture_with_svm(sensor_buffer) 等
-    const char *posture = classify_posture((uint32_t*)sensor_buffer); // 假定返回 const char* 或 String 兼容
-    // 更新LCD（在 display_posture_prediction 内部会读取 sensor_buffer）
-    // 但为了减少LCD操作，只有到达 DISPLAY_INTERVAL_MS 才刷新
-    uint32_t now = HAL_GetTick();
-    if (now - last_display_ms >= DISPLAY_INTERVAL_MS) {
-        last_display_ms = now;
-        display_posture_prediction(); // 你的显示函数，内部用 sensor_buffer
-    }
-    // 蓝牙透传：聚合发送
-    if (now - last_bt_tx_ms >= BT_TX_INTERVAL_MS) {
-        last_bt_tx_ms = now;
-        char txbuf[128];
-        int n = snprintf(txbuf, sizeof(txbuf), "Posture:%s;", posture);
-        if (n > 0) {
-            // 非 DMA 方式发送（简单可靠），如需 DMA 请替换为 HAL_UART_Transmit_DMA
-            HAL_UART_Transmit(&huart1, (uint8_t*)txbuf, n, 100);
-        }
-    }
-}
+把 main_A_minimal.c 覆盖到项目 main.c，在 CubeIDE 中编译、烧录、运行。观察延迟、卡顿、蓝牙输出。
 
-// ----------------- main loop -----------------
-int main(void) {
-    HAL_Init();
-    SystemClock_Config();
-    MX_GPIO_Init();
-    MX_USB_DEVICE_Init(); // USB CDC device
-    MX_USART1_UART_Init(); // HC-05 uart
-    MX_I2C1_Init(); // OLED if used
-    MX_SPI_Init(); // if used
+若 A 正常但希望更快，测试 B。
 
-    // 初始化LCD，显示ready
-    display_init();
-    display.clearDisplay();
-    display.setTextSize(2);
-    display.setCursor(10, 20);
-    display.println("FSR READY");
-    display.display();
+如果想要稳健长期运行并且不介意改动大，测试 C（需要 FreeRTOS 支持）。
 
-    // 主循环：快速解析USB字节流，只保留最新帧；按周期做预测/显示/透传
-    while (1) {
-        fast_parse_usb_stream(); // 非阻塞，轻量
-        // 只有当新的完整帧到达时才解析并预测
-        if (frame_ready) {
-            if (parse_latest_frame_to_sensors()) {
-                // 只做一次预测（你可以根据 lastOutput 控制频率）
-                uint32_t now = HAL_GetTick();
-                if (now - lastOutput >= OUTPUT_INTERVAL_MS) {
-                    lastOutput = now;
-                    do_prediction_and_handle();
-                }
-            }
-        }
-        // 小睡眠，避免把 CPU 占满（5ms）
-        HAL_Delay(5);
-    }
-    return 0;
-}
+D 为折中／开关更灵活的版本，可在 B 不稳定时使用。
 
-/* 说明：
- - 你需要把你的 USB CDC 接收回调（CubeMX 生成的）改为调用 usb_push_bytes(buf,len)。
- - classify_posture() 保留为你原来的函数签名（若返回 String 则需改为 const char* 或 char*）。
- - display_posture_prediction() 保留你现有显示实现，函数内部读取 sensor_buffer。
- - 如果你的串口句柄不是 huart1，请替换。
-*/
+调试点：
+
+在替换后的 main.c 里临时加入 Serial 或 printf 打印（或通过 SWV / semihost）观察：latest_frame、sensor_buffer[0..3]、frame_ready、HAL_GetTick() 时间戳。
+
+重点看：USB 到 frame 解析的延迟（从 Arduino 发送到 STM32 解析到 sensor_buffer 的时间），以及 do_prediction_and_handle() 的执行时间（可用时间戳打印）。
+
+如果发现编译错误：
+
+多半是你的工程中函数名（如 display_init()、display_posture_prediction()、classify_posture()、MX_USB_DEVICE_Init()、huart1）名称与示例不同。请将示例中这些名称替换成你项目中对应的函数/句柄名。为减少风险，我在示例中尽量使用常见名称，但请按你工程实际替换。
+
+如果你想，我可以把 4 个文件写到 /mnt/data/ 下（例如 /mnt/data/main_A_minimal.c 等），你直接下载/替换到工程里即可。我现在也可以把这些四个文件写出（你确认要我写入），然后你直接 fetch、编译测试。
