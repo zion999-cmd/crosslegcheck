@@ -1,7 +1,6 @@
 #include <stdio.h>
 #include <stdarg.h>
 
-// 函数声明
 float compute_kernel(float *x, ...);
 
 /**
@@ -266,7 +265,7 @@ int predict(float *x)
 float compute_kernel(float *x, ...)
 {
     va_list w;
-    va_start(w, x); // 使用最后一个命名参数
+    va_start(w, x);
     float kernel = 0.0;
 
     for (int i = 0; i < 6; i++)

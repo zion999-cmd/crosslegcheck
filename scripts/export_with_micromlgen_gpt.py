@@ -59,11 +59,11 @@ print("✔ model_pca.h generated")
 # 将 label_encoder.classes_ 转换为字典格式
 # classmap = {str(label): i for i, label in enumerate(label_encoder.classes_)}
 # svm_header = port(svm, classmap=classmap, normalize=True)
-# with open(f"{OUTPUT_DIR}/Inc/model_weights.h", "w") as f:
+# with open(f"{OUTPUT_DIR}/Src/svm_predict", "w") as f:
 #     f.write(svm_header)
     
 c_code = port(svm, classname="svm_weights", language="C", normalize=False)
-with open("model_weights.h", "w") as f:
+with open(f"{OUTPUT_DIR}/Src/svm_predict.c", "w") as f:
     f.write(c_code)    
 
 print("✔ model_weights.h generated")

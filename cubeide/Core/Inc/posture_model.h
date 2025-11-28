@@ -20,7 +20,7 @@ extern const float svm_coef[MODEL_CLASSES][PCA_SIZE];
 extern const float svm_bias[MODEL_CLASSES];
 
 // SVM预测函数声明
-int predict_posture_stm32(const float input_raw[INPUT_SIZE]);
 int predict_posture_svm(const float sensor[INPUT_SIZE]);
+int predict_posture_stm32(const float sensor_data[INPUT_SIZE]);
 
 #endif // POSTURE_MODEL_H

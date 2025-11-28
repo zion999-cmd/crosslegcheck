@@ -20,7 +20,7 @@ extern int predict(float *x);
 #define PCA_SIZE 6
 #define NUM_CLASSES 3
 
-#define DEBUG_BUFFER_SIZE 1024
+#define DEBUG_BUFFER_SIZE 512
 
 const char* posture_labels[] = { "left", "normal", "right" };
 

@@ -38,7 +38,7 @@ volatile uint8_t dma_transfer_complete = 1;
 uint8_t CDC_RX_Buffer[512];
 
 // UART发送缓冲区 - 避免在USB中断中直接调用UART函数
-#define UART_TX_BUF_SIZE 1024
+#define UART_TX_BUF_SIZE 512
 uint8_t uart_tx_buffer[UART_TX_BUF_SIZE];
 volatile uint32_t uart_tx_head = 0;
 volatile uint32_t uart_tx_tail = 0;
@@ -49,7 +49,7 @@ static uint32_t uart_tx_sending_len = 0;  // 记录当前发送的长度
 extern USBH_HandleTypeDef hUsbHostFS;
 extern ApplicationTypeDef Appli_state;
 // --- CDC 流处理 (环形缓冲, 在 callback 写入, 主循环解析) ---
-#define CDC_STREAM_BUF_SIZE 1024
+#define CDC_STREAM_BUF_SIZE 512
 uint8_t cdc_stream_buf[CDC_STREAM_BUF_SIZE];
 volatile uint32_t cdc_stream_head = 0; // 写指针
 volatile uint32_t cdc_stream_tail = 0; // 读指针
@@ -64,7 +64,7 @@ static volatile uint8_t frame_ready = 0;
 
 // 蓝牙调试输出函数
 void bluetooth_printf(const char *format, ...) {
-    char buffer[1024]; // 增加缓冲区大小
+    char buffer[512]; // 增加缓冲区大小
     va_list args;
     va_start(args, format);
     int len = vsnprintf(buffer, sizeof(buffer) - 2, format, args); // 留2字节给\r\n
@@ -401,10 +401,10 @@ int main(void) {
       // 只有当新的完整帧到达时才解析并预测
       if (parse_latest_frame_to_sensors(sensor_values)) {
         // 测试数据
-        uint32_t tmpArr[12] = {0, 0, 400, 600, 0, 0, 500, 400, 500, 500, 500, 500};
+        // uint32_t tmpArr[12] = {0, 0, 400, 600, 0, 0, 500, 400, 500, 500, 500, 500};
         // uint32_t tmpArr[12] = {400, 600, 0, 0, 600, 400, 300, 200, 500, 500, 500, 500};
         // uint32_t tmpArr[12] = {350, 400, 400, 380, 500, 400, 500, 400, 500, 500, 500, 500};
-        memcpy(sensor_values, tmpArr, sizeof(tmpArr));
+        // memcpy(sensor_values, tmpArr, sizeof(tmpArr));
 
         // 使用静态数组避免重复栈分配
         static float sensor_data[12];
@@ -454,13 +454,13 @@ void USBH_CDC_ReceiveCallback(USBH_HandleTypeDef *phost) {
   uint32_t rx_len = USBH_CDC_GetLastReceivedDataSize(phost);
   if (rx_len > 0) {
     /* 注释掉：将数据放入UART发送缓冲区（避免传感器数据干扰调试信息） */
-    // for (uint32_t i = 0; i < rx_len; i++) {
-    //   uint32_t next = (uart_tx_head + 1) % 512;
-    //   if (next != uart_tx_tail) {  // 缓冲区未满
-    //     uart_tx_buffer[uart_tx_head] = CDC_RX_Buffer[i];
-    //     uart_tx_head = next;
-    //   }
-    // }
+    for (uint32_t i = 0; i < rx_len; i++) {
+      uint32_t next = (uart_tx_head + 1) % 512;
+      if (next != uart_tx_tail) {  // 缓冲区未满
+        uart_tx_buffer[uart_tx_head] = CDC_RX_Buffer[i];
+        uart_tx_head = next;
+      }
+    }
     
     
     /* 将数据放入环形缓冲供解析使用 */
