@@ -149,6 +149,25 @@ static uint32_t last_displayed_prediction_count = 0;
 static uint32_t last_displayed_receive_count = 0;
 static uint8_t display_initialized = 0;
 
+// --- 震动器和LED警报系统 ---
+#define ALERT_WINDOW_MS 5000         // 5秒监控窗口
+#define ALERT_THRESHOLD 0.90f        // 90%阈值
+#define RECOVERY_DELAY_MS 2000       // 2秒恢复延迟
+#define MIN_SAMPLES 5                // 最少5个样本
+
+// 姿态统计结构
+typedef struct {
+    uint32_t left_count;
+    uint32_t right_count;
+    uint32_t normal_count;
+    uint32_t total_count;
+    uint32_t window_start_time;
+} posture_stats_t;
+
+static posture_stats_t posture_stats = {0};
+static uint8_t alert_active = 0;
+static uint32_t continuous_normal_start = 0;
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -291,7 +310,7 @@ void display_posture_prediction(void) {
     enqueue_text_cmd(0, 100, "Predictions:", WHITE, DARK_BLUE);
     enqueue_text_cmd(0, 130, "Time:", WHITE, DARK_BLUE);
     enqueue_text_cmd(0, 160, "Status:", WHITE, DARK_BLUE);
-    enqueue_text_cmd(0, 190, "Data Rate:", WHITE, DARK_BLUE);
+    enqueue_text_cmd(0, 190, "Alert:", WHITE, DARK_BLUE);
     
     display_initialized = 1;
   }
@@ -337,17 +356,91 @@ void display_posture_prediction(void) {
     last_status_update = current_time;
   }
   
-  // 数据速率（每2秒）
-  static uint32_t last_rate_update = 0;
-  static uint32_t last_data_count = 0;
-  if (current_time - last_rate_update >= 2000) {
-    uint32_t rate = (data_receive_count - last_data_count) / 2; // 每秒数据条数
-    char rate_buf[32];
-    snprintf(rate_buf, sizeof(rate_buf), "%d/s", (int)rate);
-    enqueue_text_cmd(90, 190, rate_buf, CYAN, DARK_BLUE);
-    last_data_count = data_receive_count;
-    last_rate_update = current_time;
+  // 警报状态显示（每500ms）
+  static uint32_t last_alert_update = 0;
+  if (current_time - last_alert_update >= 500) {
+    const char* alert_text = alert_active ? "ACTIVE" : "OK";
+    uint16_t alert_color = alert_active ? RED : GREEN;
+    enqueue_text_cmd(60, 190, alert_text, alert_color, DARK_BLUE);
+    last_alert_update = current_time;
   }
+}
+
+// --- 震动器和LED控制函数 ---
+void vibration_control(uint8_t enable) {
+    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_2, enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+void led_alert_control(uint8_t enable) {
+    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_3, enable ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
+
+void posture_alert_init(void) {
+    memset(&posture_stats, 0, sizeof(posture_stats));
+    posture_stats.window_start_time = HAL_GetTick();
+    alert_active = 0;
+    continuous_normal_start = 0;
+    vibration_control(0);
+    led_alert_control(0);
+}
+
+void posture_alert_update(int current_posture) {
+    uint32_t current_time = HAL_GetTick();
+    
+    // 检查是否需要重置统计窗口
+    if (current_time - posture_stats.window_start_time >= ALERT_WINDOW_MS) {
+        // 重置统计窗口
+        memset(&posture_stats, 0, sizeof(posture_stats));
+        posture_stats.window_start_time = current_time;
+    }
+    
+    // 更新统计计数
+    posture_stats.total_count++;
+    switch(current_posture) {
+        case LABEL_LEFT: posture_stats.left_count++; break;
+        case LABEL_RIGHT: posture_stats.right_count++; break;
+        case LABEL_NORMAL: posture_stats.normal_count++; break;
+    }
+}
+
+void posture_alert_handler(void) {
+    uint32_t current_time = HAL_GetTick();
+    
+    if (posture_stats.total_count >= MIN_SAMPLES) {
+        float abnormal_ratio = (float)(posture_stats.left_count + posture_stats.right_count) / posture_stats.total_count;
+        
+        if (abnormal_ratio >= ALERT_THRESHOLD) {
+            if (!alert_active) {
+                alert_active = 1;
+                vibration_control(1);
+                led_alert_control(1);
+                bluetooth_printf("ALERT: Abnormal posture detected (%.1f%%)", abnormal_ratio * 100);
+            }
+            continuous_normal_start = 0;  // 重置正常计时
+        } else {
+            // 开始连续正常计时
+            if (continuous_normal_start == 0) {
+                continuous_normal_start = current_time;
+            } else if (current_time - continuous_normal_start >= RECOVERY_DELAY_MS) {
+                // 连续正常2秒，关闭警报
+                if (alert_active) {
+                    alert_active = 0;
+                    vibration_control(0);
+                    led_alert_control(0);
+                    bluetooth_printf("ALERT: Posture normalized");
+                }
+                continuous_normal_start = 0;
+            }
+        }
+    }
+    
+    // 调试输出统计信息
+    if (debug_enabled && posture_stats.total_count % 20 == 0 && posture_stats.total_count > 0) {
+        float abnormal_ratio = (float)(posture_stats.left_count + posture_stats.right_count) / posture_stats.total_count;
+        bluetooth_printf("Stats: Total=%d, L=%d, R=%d, N=%d, Ratio=%.1f%%", 
+            posture_stats.total_count, posture_stats.left_count, posture_stats.right_count, 
+            posture_stats.normal_count, abnormal_ratio * 100);
+    }
 }
 
 // --- 保留原有接口，调用优化版本 ---
@@ -649,6 +742,9 @@ int main(void)
   HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_SET);
   HAL_Delay(200);
   HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_RESET);
+  
+  // 初始化警报系统
+  posture_alert_init();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -716,6 +812,8 @@ int main(void)
       
       prediction_in_progress = 0;
       
+      // 更新警报系统统计
+      posture_alert_update(current_posture);
     }
     
     // --- Phase 2: 业务逻辑与显示分离 ---
@@ -730,6 +828,9 @@ int main(void)
     
     // --- Phase 2: 显示任务处理 (非阻塞) ---
     display_task_handler();
+    
+    // --- 震动器和LED警报处理 ---
+    posture_alert_handler();
   }
   /* USER CODE END 3 */
 }
@@ -880,9 +981,11 @@ static void MX_GPIO_Init(void)
 
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
+  __HAL_RCC_GPIOE_CLK_ENABLE();  // 使能GPIOE时钟
 
   HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_RESET);
   HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_12, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOE, GPIO_PIN_2 | GPIO_PIN_3, GPIO_PIN_RESET);  // 初始化震动器和LED为关闭状态
 
   GPIO_InitStruct.Pin = GPIO_PIN_1;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
@@ -895,6 +998,13 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+
+  // PE2 - 震动器, PE3 - LED警报
+  GPIO_InitStruct.Pin = GPIO_PIN_2 | GPIO_PIN_3;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
 
   HAL_SYSCFG_AnalogSwitchConfig(SYSCFG_SWITCH_PA1, SYSCFG_SWITCH_PA1_CLOSE);
 }
