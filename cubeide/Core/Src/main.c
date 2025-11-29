@@ -27,6 +27,23 @@
 
 /* USER CODE END Includes */
 
+/* Private function prototypes -----------------------------------------------*/
+/* USER CODE BEGIN PFP */
+
+// --- Phase 1: 显示队列操作函数 ---
+static uint8_t enqueue_text_cmd(uint16_t x, uint16_t y, const char* text, 
+                                uint16_t color, uint16_t bg_color);
+static uint8_t enqueue_number_cmd(uint16_t x, uint16_t y, uint32_t number, 
+                                  uint16_t color, uint16_t bg_color);
+static uint8_t enqueue_clear_cmd(uint16_t color);
+static void process_display_queue(void);
+
+// --- Phase 2: 显示任务函数 ---
+static void display_timer_init(void);
+void display_task_handler(void);
+
+/* USER CODE END PFP */
+
 /* Private variables ---------------------------------------------------------*/
 SPI_HandleTypeDef hspi2;
 UART_HandleTypeDef huart2;
@@ -34,6 +51,32 @@ UART_HandleTypeDef huart2;
 /* USER CODE BEGIN PV */
 // DMA传输状态标志 - LCD需要
 volatile uint8_t dma_transfer_complete = 1;
+
+// --- Phase 1: 显示队列系统 ---
+typedef enum {
+    DISPLAY_CMD_TEXT,
+    DISPLAY_CMD_NUMBER,
+    DISPLAY_CMD_CLEAR
+} display_cmd_type_t;
+
+typedef struct {
+    display_cmd_type_t type;
+    uint16_t x, y;
+    uint16_t color, bg_color;
+    char text[32];
+    uint32_t number;
+} display_cmd_t;
+
+#define DISPLAY_QUEUE_SIZE 16
+static display_cmd_t display_queue[DISPLAY_QUEUE_SIZE];
+static uint8_t queue_head = 0, queue_tail = 0;
+static uint8_t display_need_refresh = 0;
+
+// --- Phase 2: 定时器中断显示刷新 ---
+static volatile uint8_t display_timer_flag = 0;
+static uint32_t display_frame_count = 0;
+static const uint16_t TARGET_FPS = 25;           // 目标帧率 25 FPS
+static const uint16_t FRAME_INTERVAL_MS = 1000 / TARGET_FPS;  // 40ms间隔
 
 // CDC数据缓冲区
 uint8_t CDC_RX_Buffer[256];  // 优化：从512减少到256
@@ -215,20 +258,16 @@ int parse_latest_frame_to_sensors(uint32_t sensor_values[]) {
 void display_posture_prediction(void) {
   char buf[32];
   
-  // 首次初始化时绘制固定部分
+  // 首次初始化时生成固定部分命令
   if (!display_initialized) {
-    LCD_Clear(DARK_BLUE);
-    
-    // 标题
-    LCD_DrawString(0, 0, "12-Sensor Posture System", WHITE, DARK_BLUE);
-    
-    // 固定标签 - 简化布局
-    LCD_DrawString(0, 40, "Posture:", WHITE, DARK_BLUE);
-    LCD_DrawString(0, 70, "Data Rx:", WHITE, DARK_BLUE);
-    LCD_DrawString(0, 100, "Predictions:", WHITE, DARK_BLUE);
-    LCD_DrawString(0, 130, "Time:", WHITE, DARK_BLUE);
-    LCD_DrawString(0, 160, "Status:", WHITE, DARK_BLUE);
-    LCD_DrawString(0, 190, "Data Rate:", WHITE, DARK_BLUE);
+    enqueue_clear_cmd(DARK_BLUE);
+    enqueue_text_cmd(0, 0, "12-Sensor Posture System", WHITE, DARK_BLUE);
+    enqueue_text_cmd(0, 40, "Posture:", WHITE, DARK_BLUE);
+    enqueue_text_cmd(0, 70, "Data Rx:", WHITE, DARK_BLUE);
+    enqueue_text_cmd(0, 100, "Predictions:", WHITE, DARK_BLUE);
+    enqueue_text_cmd(0, 130, "Time:", WHITE, DARK_BLUE);
+    enqueue_text_cmd(0, 160, "Status:", WHITE, DARK_BLUE);
+    enqueue_text_cmd(0, 190, "Data Rate:", WHITE, DARK_BLUE);
     
     display_initialized = 1;
   }
@@ -237,21 +276,20 @@ void display_posture_prediction(void) {
   if (current_posture != last_displayed_posture) {
     const char* posture_names[] = {"Left", "Normal", "Right"};
     uint16_t posture_colors[] = {YELLOW, GREEN, YELLOW};
-    LCD_DrawString(80, 40, posture_names[current_posture], posture_colors[current_posture], DARK_BLUE);
+    enqueue_text_cmd(80, 40, posture_names[current_posture], 
+                     posture_colors[current_posture], DARK_BLUE);
     last_displayed_posture = current_posture;
   }
   
   // 只更新变化的接收计数
   if (data_receive_count != last_displayed_receive_count) {
-    snprintf(buf, sizeof(buf), "%lu", data_receive_count);
-    LCD_DrawString(80, 70, buf, CYAN, DARK_BLUE);
+    enqueue_number_cmd(80, 70, data_receive_count, CYAN, DARK_BLUE);
     last_displayed_receive_count = data_receive_count;
   }
   
   // 只更新变化的预测计数
   if (prediction_count != last_displayed_prediction_count) {
-    snprintf(buf, sizeof(buf), "%lu", prediction_count);
-    LCD_DrawString(100, 100, buf, GREEN, DARK_BLUE);
+    enqueue_number_cmd(100, 100, prediction_count, GREEN, DARK_BLUE);
     last_displayed_prediction_count = prediction_count;
   }
   
@@ -259,8 +297,9 @@ void display_posture_prediction(void) {
   static uint32_t last_time_update = 0;
   uint32_t current_time = HAL_GetTick();
   if (current_time - last_time_update >= 1000) {
-    snprintf(buf, sizeof(buf), "%lums", current_time);
-    LCD_DrawString(60, 130, buf, WHITE, DARK_BLUE);
+    char time_buf[32];
+    snprintf(time_buf, sizeof(time_buf), "%lums", current_time);
+    enqueue_text_cmd(60, 130, time_buf, WHITE, DARK_BLUE);
     last_time_update = current_time;
   }
   
@@ -269,8 +308,8 @@ void display_posture_prediction(void) {
   if (current_time - last_status_update >= 500) {
     // 使用frame_ready和cdc_data_available来判断数据状态
     int data_available = (frame_ready || cdc_data_available);
-    snprintf(buf, sizeof(buf), "%s", data_available ? "Ready" : "Wait");
-    LCD_DrawString(70, 160, buf, GREEN, DARK_BLUE);
+    const char* status_text = data_available ? "Ready" : "Wait";
+    enqueue_text_cmd(70, 160, status_text, GREEN, DARK_BLUE);
     last_status_update = current_time;
   }
   
@@ -279,8 +318,9 @@ void display_posture_prediction(void) {
   static uint32_t last_data_count = 0;
   if (current_time - last_rate_update >= 2000) {
     uint32_t rate = (data_receive_count - last_data_count) / 2; // 每秒数据条数
-    snprintf(buf, sizeof(buf), "%d/s", (int)rate);
-    LCD_DrawString(90, 190, buf, CYAN, DARK_BLUE);
+    char rate_buf[32];
+    snprintf(rate_buf, sizeof(rate_buf), "%d/s", (int)rate);
+    enqueue_text_cmd(90, 190, rate_buf, CYAN, DARK_BLUE);
     last_data_count = data_receive_count;
     last_rate_update = current_time;
   }
@@ -300,7 +340,131 @@ int parse_latest_sensor_data(uint32_t sensor_values[]){
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+// --- Phase 1: 显示队列操作实现 ---
+static uint8_t enqueue_text_cmd(uint16_t x, uint16_t y, const char* text, 
+                                uint16_t color, uint16_t bg_color) {
+    uint8_t next_tail = (queue_tail + 1) % DISPLAY_QUEUE_SIZE;
+    if (next_tail == queue_head) {
+        return 0; // 队列满
+    }
+    
+    display_cmd_t* cmd = &display_queue[queue_tail];
+    cmd->type = DISPLAY_CMD_TEXT;
+    cmd->x = x;
+    cmd->y = y;
+    cmd->color = color;
+    cmd->bg_color = bg_color;
+    strncpy(cmd->text, text, sizeof(cmd->text) - 1);
+    cmd->text[sizeof(cmd->text) - 1] = '\0';
+    
+    queue_tail = next_tail;
+    display_need_refresh = 1;
+    return 1;
+}
+
+static uint8_t enqueue_number_cmd(uint16_t x, uint16_t y, uint32_t number, 
+                                  uint16_t color, uint16_t bg_color) {
+    uint8_t next_tail = (queue_tail + 1) % DISPLAY_QUEUE_SIZE;
+    if (next_tail == queue_head) {
+        return 0; // 队列满
+    }
+    
+    display_cmd_t* cmd = &display_queue[queue_tail];
+    cmd->type = DISPLAY_CMD_NUMBER;
+    cmd->x = x;
+    cmd->y = y;
+    cmd->color = color;
+    cmd->bg_color = bg_color;
+    cmd->number = number;
+    snprintf(cmd->text, sizeof(cmd->text), "%lu", number);
+    
+    queue_tail = next_tail;
+    display_need_refresh = 1;
+    return 1;
+}
+
+static uint8_t enqueue_clear_cmd(uint16_t color) {
+    uint8_t next_tail = (queue_tail + 1) % DISPLAY_QUEUE_SIZE;
+    if (next_tail == queue_head) {
+        return 0; // 队列满
+    }
+    
+    display_cmd_t* cmd = &display_queue[queue_tail];
+    cmd->type = DISPLAY_CMD_CLEAR;
+    cmd->color = color;
+    
+    queue_tail = next_tail;
+    display_need_refresh = 1;
+    return 1;
+}
+
+static void process_display_queue(void) {
+    while (queue_head != queue_tail) {
+        display_cmd_t* cmd = &display_queue[queue_head];
+        
+        switch(cmd->type) {
+            case DISPLAY_CMD_TEXT:
+                LCD_DrawString(cmd->x, cmd->y, cmd->text, cmd->color, cmd->bg_color);
+                break;
+                
+            case DISPLAY_CMD_NUMBER:
+                LCD_DrawString(cmd->x, cmd->y, cmd->text, cmd->color, cmd->bg_color);
+                break;
+                
+            case DISPLAY_CMD_CLEAR:
+                LCD_Clear(cmd->color);
+                break;
+        }
+        
+        queue_head = (queue_head + 1) % DISPLAY_QUEUE_SIZE;
+    }
+    display_need_refresh = 0;
+}
+
 /* USER CODE END 0 */
+
+/* USER CODE BEGIN 1 */
+
+// --- Phase 2: 定时器中断实现 ---
+static void display_timer_init(void) {
+    // 使用SysTick作为显示定时器 (简化实现)
+    // 在SysTick_Handler中设置display_timer_flag
+}
+
+// Phase 2: 使用SysTick简化实现，无需额外定时器
+// void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
+//     if (htim == &htim3) {  // 如果使用TIM3作为显示定时器
+//         display_timer_flag = 1;
+//         display_frame_count++;
+//     }
+// }
+
+// 简化版本：在SysTick中触发显示刷新
+void display_sys_tick_handler(void) {
+    static uint16_t sys_tick_counter = 0;
+    sys_tick_counter++;
+    
+    // 每40ms触发一次 (25 FPS)
+    if (sys_tick_counter >= FRAME_INTERVAL_MS) {
+        sys_tick_counter = 0;
+        display_timer_flag = 1;
+        display_frame_count++;
+    }
+}
+
+// --- Phase 2: 显示任务处理函数 ---
+void display_task_handler(void) {
+    if (display_timer_flag) {
+        display_timer_flag = 0;
+        
+        // 处理显示队列
+        if (display_need_refresh) {
+            process_display_queue();
+        }
+    }
+}
+
+/* USER CODE END 1 */
 
 /**
   * @brief  The application entry point.
@@ -356,6 +520,9 @@ int main(void)
   LCD_Reset();
   LCD_Init();
   LCD_Clear(DARK_BLUE);
+  
+  // --- Phase 2: 显示定时器初始化 ---
+  display_timer_init();
   
   // 简单测试：绘制几个像素点确认LCD工作
   LCD_DrawPixel(10, 10, WHITE);
@@ -444,12 +611,18 @@ int main(void)
       
     }
     
-    // 每100ms更新LCD显示（降低显示更新频率）
+    // --- Phase 2: 业务逻辑与显示分离 ---
+    // 每100ms生成显示命令（业务逻辑）
     static uint32_t last_display_update = 0;
     if ((current_time - last_display_update) >= 100) {
       last_display_update = current_time;
-      display_posture_prediction();
+      display_posture_prediction();  // 生成显示命令
     }
+    
+    // 显示处理移到定时器中断中，主循环不再处理显示
+    
+    // --- Phase 2: 显示任务处理 (非阻塞) ---
+    display_task_handler();
   }
   /* USER CODE END 3 */
 }

@@ -187,7 +187,9 @@ void SysTick_Handler(void)
   /* USER CODE END SysTick_IRQn 0 */
   HAL_IncTick();
   /* USER CODE BEGIN SysTick_IRQn 1 */
-
+  // --- Phase 2: 显示定时器触发 ---
+  extern void display_sys_tick_handler(void);
+  display_sys_tick_handler();
   /* USER CODE END SysTick_IRQn 1 */
 }
 
