@@ -16,6 +16,7 @@
 #include "usbh_cdc.h"
 #include "usbh_core.h"
 #include "usb_bt_forwarder.h"
+#include "usb_host.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -35,7 +36,7 @@ UART_HandleTypeDef huart2;
 volatile uint8_t dma_transfer_complete = 1;
 
 // CDC数据缓冲区
-uint8_t CDC_RX_Buffer[512];
+uint8_t CDC_RX_Buffer[256];  // 优化：从512减少到256
 
 // UART发送缓冲区 - 避免在USB中断中直接调用UART函数
 #define UART_TX_BUF_SIZE 512
@@ -48,12 +49,14 @@ static uint32_t uart_tx_sending_len = 0;  // 记录当前发送的长度
 // USB Host相关变量
 extern USBH_HandleTypeDef hUsbHostFS;
 extern ApplicationTypeDef Appli_state;
+
 // --- CDC 流处理 (环形缓冲, 在 callback 写入, 主循环解析) ---
 #define CDC_STREAM_BUF_SIZE 512
 uint8_t cdc_stream_buf[CDC_STREAM_BUF_SIZE];
 volatile uint32_t cdc_stream_head = 0; // 写指针
 volatile uint32_t cdc_stream_tail = 0; // 读指针
 volatile uint8_t cdc_data_available = 0; // 表示有新数据
+
 // 额外诊断变量
 volatile uint32_t last_line_time_ms = 0; // 上次成功解析行的时间戳 (ms)
 
@@ -62,12 +65,42 @@ volatile uint32_t last_line_time_ms = 0; // 上次成功解析行的时间戳 (m
 static char latest_frame[FRAME_MAX_LEN];
 static volatile uint8_t frame_ready = 0;
 
+// 调试标志
+uint8_t debug_enabled = 1; // 改为全局变量，以便其他文件访问
+
+// 坐姿预测相关变量
+static int current_posture = 1; // 默认normal
+static uint32_t prediction_count = 0; // 识别次数
+static uint8_t prediction_in_progress = 0; // 预测进行中标志
+
+// 数据接收统计
+static uint32_t data_receive_count = 0; // 接收的数据条数
+
+// 坐姿预测显示函数 - 优化版本，不显示传感器值，只显示统计信息
+static int last_displayed_posture = -1;
+static uint32_t last_displayed_prediction_count = 0;
+static uint32_t last_displayed_receive_count = 0;
+static uint8_t display_initialized = 0;
+
+/* USER CODE END PV */
+
+/* Private function prototypes -----------------------------------------------*/
+void SystemClock_Config(void);
+static void MPU_Config(void);
+static void MX_GPIO_Init(void);
+static void MX_SPI2_Init(void);
+static void MX_USART2_UART_Init(void);
+void MX_USB_HOST_Init(void);
+void MX_USB_HOST_Process(void);
+
+/* USER CODE BEGIN PFP */
 // 蓝牙调试输出函数
 void bluetooth_printf(const char *format, ...) {
-    char buffer[512]; // 增加缓冲区大小
+    char buffer[256]; // 优化：从512减少到256
     va_list args;
     va_start(args, format);
     int len = vsnprintf(buffer, sizeof(buffer) - 2, format, args); // 留2字节给\r\n
+
     va_end(args);
     
     if (len > 0) {
@@ -91,23 +124,6 @@ void bluetooth_printf(const char *format, ...) {
         }
     }
 }
-
-// 调试标志
-uint8_t debug_enabled = 1; // 改为全局变量，以便其他文件访问
-
-// 坐姿预测相关变量
-static int current_posture = 1; // 默认normal
-static uint32_t prediction_count = 0; // 识别次数
-static uint8_t prediction_in_progress = 0; // 预测进行中标志
-
-// 数据接收统计
-static uint32_t data_receive_count = 0; // 接收的数据条数
-
-// 坐姿预测显示函数 - 优化版本，不显示传感器值，只显示统计信息
-static int last_displayed_posture = -1;
-static uint32_t last_displayed_prediction_count = 0;
-static uint32_t last_displayed_receive_count = 0;
-static uint8_t display_initialized = 0;
 
 // --- 优化：快速解析USB流，只保留最后一个完整帧 ---
 void fast_parse_usb_stream(void) {
@@ -163,9 +179,6 @@ int parse_latest_frame_to_sensors(uint32_t sensor_values[]) {
     if (!frame_ready) return 0;
     frame_ready = 0; // consume
     
-    // 调试输出：打印原始接收到的帧
-    // bluetooth_printf("Raw frame: %s", latest_frame);
-    
     char *p = latest_frame;
     // 找第一个数字字符
     while (*p && !((*p >= '0' && *p <= '9') || *p == '-' )) p++;
@@ -189,8 +202,6 @@ int parse_latest_frame_to_sensors(uint32_t sensor_values[]) {
             return 0; 
         }
         sensor_values[i] = (uint32_t)(val * sign);
-        // 调试输出解析后的值
-        // bluetooth_printf("Parsed[%d]: %lu", i, sensor_values[i]); 
         // 跳过分隔符
         while (*p && (*p == ',' || *p == ' ' || *p == '\t')) ++p;
     }
@@ -284,22 +295,21 @@ int parse_latest_sensor_data(uint32_t sensor_values[]){
     return parse_latest_frame_to_sensors(sensor_values);
 }
 
-/* USER CODE END PV */
+/* USER CODE END PFP */
 
-/* Private function prototypes -----------------------------------------------*/
-void SystemClock_Config(void);
-static void MPU_Config(void);
-static void MX_GPIO_Init(void);
-void MX_USB_HOST_Init(void);
-void MX_USB_HOST_Process(void);
-void MX_USART2_UART_Init(void);
+/* Private user code ---------------------------------------------------------*/
+/* USER CODE BEGIN 0 */
+
+/* USER CODE END 0 */
 
 /**
- * @brief  The application entry point.
- * @retval int
- */
-int main(void) {
+  * @brief  The application entry point.
+  * @retval int
+  */
+int main(void)
+{
   /* USER CODE BEGIN 1 */
+
   /* USER CODE END 1 */
 
   /* MPU Configuration--------------------------------------------------------*/
@@ -309,12 +319,14 @@ int main(void) {
   HAL_Init();
 
   /* USER CODE BEGIN Init */
+
   /* USER CODE END Init */
 
   /* Configure the system clock */
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
+
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */
@@ -344,6 +356,17 @@ int main(void) {
   LCD_Reset();
   LCD_Init();
   LCD_Clear(DARK_BLUE);
+  
+  // 简单测试：绘制几个像素点确认LCD工作
+  LCD_DrawPixel(10, 10, WHITE);
+  LCD_DrawPixel(20, 20, RED);
+  LCD_DrawPixel(30, 30, GREEN);
+  HAL_Delay(1000);
+  
+  // 测试字符显示
+  LCD_DrawString(0, 50, "TEST", WHITE, DARK_BLUE);
+  HAL_Delay(1000);
+  
   // 初始化显示为坐姿预测界面
   display_posture_prediction();
   // 示例测试已迁移到 lcd 驱动内的 LCD_DoSampleDraw12()，如需启用请调用该函数
@@ -356,9 +379,11 @@ int main(void) {
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  while (1) {
+  while (1)
+  {
+    /* USER CODE END WHILE */
 
-        /* USER CODE BEGIN 3 */
+    /* USER CODE BEGIN 3 */
     // 获取当前时间
     uint32_t current_time = HAL_GetTick();
     
@@ -390,7 +415,6 @@ int main(void) {
     // 数据驱动的预测模式：永远只处理最新数据，添加预测间隔限制
     static uint32_t last_prediction_time = 0;
     static const uint32_t MIN_PREDICTION_INTERVAL_MS = 100; // 最小预测间隔100ms
-    static uint32_t last_debug_print = 0;
     static uint32_t successful_predictions = 0;
     static uint32_t failed_predictions = 0;
     
@@ -400,12 +424,6 @@ int main(void) {
       uint32_t sensor_values[12];
       // 只有当新的完整帧到达时才解析并预测
       if (parse_latest_frame_to_sensors(sensor_values)) {
-        // 测试数据
-        // uint32_t tmpArr[12] = {0, 0, 400, 600, 0, 0, 500, 400, 500, 500, 500, 500};
-        // uint32_t tmpArr[12] = {400, 600, 0, 0, 600, 400, 300, 200, 500, 500, 500, 500};
-        // uint32_t tmpArr[12] = {350, 400, 400, 380, 500, 400, 500, 400, 500, 500, 500, 500};
-        // memcpy(sensor_values, tmpArr, sizeof(tmpArr));
-
         // 使用静态数组避免重复栈分配
         static float sensor_data[12];
 
@@ -424,16 +442,6 @@ int main(void) {
       
       prediction_in_progress = 0;
       
-      // 每10秒输出一次统计信息（用于调试）
-      if (current_time - last_debug_print >= 10000) {
-      //   char debug_buf[64];
-      //   int total = successful_predictions + failed_predictions;
-      //   int success_rate = total > 0 ? (successful_predictions * 100 / total) : 0;
-      //   snprintf(debug_buf, sizeof(debug_buf), "Debug: %lu/%d (%d%%)", successful_predictions, total, success_rate);
-      //   // 在LCD上显示调试信息（可选）
-      //   // LCD_DrawString(0, 220, debug_buf, WHITE, DARK_BLUE);
-      //   last_debug_print = current_time;
-      }
     }
     
     // 每100ms更新LCD显示（降低显示更新频率）
@@ -442,55 +450,25 @@ int main(void) {
       last_display_update = current_time;
       display_posture_prediction();
     }
-
-  /* USER CODE END WHILE */
   }
   /* USER CODE END 3 */
 }
 
-/* USER CODE BEGIN CDC_HANDLERS */
-// CDC接收回调函数 - 快速处理数据（注释掉UART转发）
-void USBH_CDC_ReceiveCallback(USBH_HandleTypeDef *phost) {
-  uint32_t rx_len = USBH_CDC_GetLastReceivedDataSize(phost);
-  if (rx_len > 0) {
-    /* 注释掉：将数据放入UART发送缓冲区（避免传感器数据干扰调试信息） */
-    for (uint32_t i = 0; i < rx_len; i++) {
-      uint32_t next = (uart_tx_head + 1) % 512;
-      if (next != uart_tx_tail) {  // 缓冲区未满
-        uart_tx_buffer[uart_tx_head] = CDC_RX_Buffer[i];
-        uart_tx_head = next;
-      }
-    }
-    
-    
-    /* 将数据放入环形缓冲供解析使用 */
-    for (uint32_t i = 0; i < rx_len; i++) {
-      uint32_t next = (cdc_stream_head + 1) % CDC_STREAM_BUF_SIZE;
-      if (next == cdc_stream_tail) {
-        /* Buffer full: drop oldest byte to make room */
-        cdc_stream_tail = (cdc_stream_tail + 1) % CDC_STREAM_BUF_SIZE;
-      }
-      cdc_stream_buf[cdc_stream_head] = CDC_RX_Buffer[i];
-      cdc_stream_head = next;
-    }
-    cdc_data_available = 1;
-    
-    /* Re-arm USB receive quickly */
-    USBH_CDC_Receive(phost, CDC_RX_Buffer, sizeof(CDC_RX_Buffer));
-  }
-}
-
-/* USER CODE END CDC_HANDLERS */
-
-// 系统配置函数
-void SystemClock_Config(void) {
+/**
+  * @brief System Clock Configuration
+  * @retval None
+  */
+void SystemClock_Config(void)
+{
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
   RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
 
   HAL_PWREx_ConfigSupply(PWR_LDO_SUPPLY);
+
   __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE3);
 
-  while (!__HAL_PWR_GET_FLAG(PWR_FLAG_VOSRDY)) {
+  while (!__HAL_PWR_GET_FLAG(PWR_FLAG_VOSRDY))
+  {
   }
 
   RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI48 | RCC_OSCILLATORTYPE_HSI;
@@ -507,7 +485,8 @@ void SystemClock_Config(void) {
   RCC_OscInitStruct.PLL.PLLRGE = RCC_PLL1VCIRANGE_3;
   RCC_OscInitStruct.PLL.PLLVCOSEL = RCC_PLL1VCOMEDIUM;
   RCC_OscInitStruct.PLL.PLLFRACN = 0;
-  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK) {
+  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+  {
     Error_Handler();
   }
 
@@ -522,12 +501,19 @@ void SystemClock_Config(void) {
   RCC_ClkInitStruct.APB2CLKDivider = RCC_APB2_DIV2;
   RCC_ClkInitStruct.APB4CLKDivider = RCC_APB4_DIV1;
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_1) != HAL_OK) {
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_1) != HAL_OK)
+  {
     Error_Handler();
   }
 }
 
-void MX_SPI2_Init(void) {
+/**
+  * @brief SPI2 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_SPI2_Init(void)
+{
   hspi2.Instance = SPI2;
   hspi2.Init.Mode = SPI_MODE_MASTER;
   hspi2.Init.Direction = SPI_DIRECTION_2LINES;
@@ -535,7 +521,7 @@ void MX_SPI2_Init(void) {
   hspi2.Init.CLKPolarity = SPI_POLARITY_HIGH;
   hspi2.Init.CLKPhase = SPI_PHASE_2EDGE;
   hspi2.Init.NSS = SPI_NSS_SOFT;
-  hspi2.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_8;
+  hspi2.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_4;
   hspi2.Init.FirstBit = SPI_FIRSTBIT_MSB;
   hspi2.Init.TIMode = SPI_TIMODE_DISABLE;
   hspi2.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
@@ -550,7 +536,8 @@ void MX_SPI2_Init(void) {
   hspi2.Init.MasterReceiverAutoSusp = SPI_MASTER_RX_AUTOSUSP_DISABLE;
   hspi2.Init.MasterKeepIOState = SPI_MASTER_KEEP_IO_STATE_DISABLE;
   hspi2.Init.IOSwap = SPI_IO_SWAP_DISABLE;
-  if (HAL_SPI_Init(&hspi2) != HAL_OK) {
+  if (HAL_SPI_Init(&hspi2) != HAL_OK)
+  {
     Error_Handler();
   }
 }
@@ -560,9 +547,8 @@ void MX_SPI2_Init(void) {
   * @param None
   * @retval None
   */
-void MX_USART2_UART_Init(void)
+static void MX_USART2_UART_Init(void)
 {
-
   /* USER CODE BEGIN USART2_Init 0 */
 
   /* USER CODE END USART2_Init 0 */
@@ -603,7 +589,13 @@ void MX_USART2_UART_Init(void)
 
 }
 
-static void MX_GPIO_Init(void) {
+/**
+  * @brief GPIO Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_GPIO_Init(void)
+{
   GPIO_InitTypeDef GPIO_InitStruct = {0};
 
   __HAL_RCC_GPIOA_CLK_ENABLE();
@@ -627,7 +619,70 @@ static void MX_GPIO_Init(void) {
   HAL_SYSCFG_AnalogSwitchConfig(SYSCFG_SWITCH_PA1, SYSCFG_SWITCH_PA1_CLOSE);
 }
 
-void MPU_Config(void) {
+/* USER CODE BEGIN 4 */
+// CDC接收回调函数 - 快速处理数据（包含UART转发）
+void USBH_CDC_ReceiveCallback(USBH_HandleTypeDef *phost) {
+  uint32_t rx_len = USBH_CDC_GetLastReceivedDataSize(phost);
+  if (rx_len > 0) {
+    /* 将数据放入UART发送缓冲区（CDC到UART透传） */
+    for (uint32_t i = 0; i < rx_len; i++) {
+      uint32_t next = (uart_tx_head + 1) % UART_TX_BUF_SIZE;
+      if (next != uart_tx_tail) {  // 缓冲区未满
+        uart_tx_buffer[uart_tx_head] = CDC_RX_Buffer[i];
+        uart_tx_head = next;
+      }
+    }
+    
+    /* 将数据放入环形缓冲供解析使用 */
+    for (uint32_t i = 0; i < rx_len; i++) {
+      uint32_t next = (cdc_stream_head + 1) % CDC_STREAM_BUF_SIZE;
+      if (next == cdc_stream_tail) {
+        /* Buffer full: drop oldest byte to make room */
+        cdc_stream_tail = (cdc_stream_tail + 1) % CDC_STREAM_BUF_SIZE;
+      }
+      cdc_stream_buf[cdc_stream_head] = CDC_RX_Buffer[i];
+      cdc_stream_head = next;
+    }
+    cdc_data_available = 1;
+    
+    /* Re-arm USB receive quickly */
+    USBH_CDC_Receive(phost, CDC_RX_Buffer, sizeof(CDC_RX_Buffer));
+  }
+}
+
+// UART发送完成回调 - 处理蓝牙数据转发
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
+  if (huart->Instance == USART2) {  // UART2 - 蓝牙
+    // 更新尾指针 - 使用记录的发送长度
+    uart_tx_tail = (uart_tx_tail + uart_tx_sending_len) % UART_TX_BUF_SIZE;
+    uart_tx_busy = 0;
+    uart_tx_sending_len = 0;
+  }
+}
+
+/* USER CODE END 4 */
+
+/**
+  * @brief  This function is executed in case of error occurrence.
+  * @retval None
+  */
+void Error_Handler(void)
+{
+  /* USER CODE BEGIN Error_Handler_Debug */
+  __disable_irq();
+  while (1)
+  {
+  }
+  /* USER CODE END Error_Handler_Debug */
+}
+
+/**
+  * @brief  Configure the MPU attributes
+  * @param  None
+  * @retval None
+  */
+static void MPU_Config(void)
+{
   MPU_Region_InitTypeDef MPU_InitStruct = {0};
 
   HAL_MPU_Disable();
@@ -645,21 +700,6 @@ void MPU_Config(void) {
   MPU_InitStruct.IsBufferable = MPU_ACCESS_NOT_BUFFERABLE;
 
   HAL_MPU_ConfigRegion(&MPU_InitStruct);
+
   HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
-}
-
-void Error_Handler(void) {
-  __disable_irq();
-  while (1) {
-  }
-}
-
-// UART发送完成回调 - 处理蓝牙数据转发
-void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
-  if (huart->Instance == USART2) {  // UART2 - 蓝牙
-    // 更新尾指针 - 使用记录的发送长度
-    uart_tx_tail = (uart_tx_tail + uart_tx_sending_len) % UART_TX_BUF_SIZE;
-    uart_tx_busy = 0;
-    uart_tx_sending_len = 0;
-  }
 }
