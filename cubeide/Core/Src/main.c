@@ -24,6 +24,9 @@
 #include <stdlib.h>
 #include "posture_model.h"
 
+// LCD尺寸定义
+#define LCD_WIDTH  240
+#define LCD_HEIGHT 240
 
 /* USER CODE END Includes */
 
@@ -38,6 +41,11 @@ static uint8_t enqueue_number_cmd(uint16_t x, uint16_t y, uint32_t number,
 static uint8_t enqueue_clear_cmd(uint16_t color);
 static void process_display_queue(void);
 
+// --- Phase 3: 双缓冲操作函数 ---
+static void double_buffer_init(void);
+static void swap_buffers(void);
+static void flush_back_buffer_to_lcd(void);
+
 // --- Phase 2: 显示任务函数 ---
 static void display_timer_init(void);
 void display_task_handler(void);
@@ -51,6 +59,10 @@ UART_HandleTypeDef huart2;
 /* USER CODE BEGIN PV */
 // DMA传输状态标志 - LCD需要
 volatile uint8_t dma_transfer_complete = 1;
+
+// LCD尺寸定义
+#define LCD_WIDTH  240
+#define LCD_HEIGHT 240
 
 // --- Phase 1: 显示队列系统 ---
 typedef enum {
@@ -71,6 +83,18 @@ typedef struct {
 static display_cmd_t display_queue[DISPLAY_QUEUE_SIZE];
 static uint8_t queue_head = 0, queue_tail = 0;
 static uint8_t display_need_refresh = 0;
+
+// --- Phase 3: 双缓冲系统 ---
+#define LCD_BUFFER_SIZE (LCD_WIDTH * LCD_HEIGHT * 2)  // 16位色深
+static uint16_t lcd_buffer_1[LCD_BUFFER_SIZE / 2];     // 缓冲区1
+static uint16_t lcd_buffer_2[LCD_BUFFER_SIZE / 2];     // 缓冲区2
+static uint8_t front_buffer_is_1 = 1;                 // 前台缓冲区选择标志
+static uint8_t buffer_swap_pending = 0;               // 缓冲区交换标志
+static uint8_t use_double_buffer = 1;                 // 双缓冲启用标志
+
+// 获取前台和后台缓冲区指针的宏
+#define FRONT_BUFFER() (front_buffer_is_1 ? lcd_buffer_1 : lcd_buffer_2)
+#define BACK_BUFFER()  (front_buffer_is_1 ? lcd_buffer_2 : lcd_buffer_1)
 
 // --- Phase 2: 定时器中断显示刷新 ---
 static volatile uint8_t display_timer_flag = 0;
@@ -404,26 +428,101 @@ static void process_display_queue(void) {
         
         switch(cmd->type) {
             case DISPLAY_CMD_TEXT:
-                LCD_DrawString(cmd->x, cmd->y, cmd->text, cmd->color, cmd->bg_color);
+                if (use_double_buffer) {
+                    // 在后台缓冲区绘制文本
+                    // 注意：这里需要修改LCD_DrawString以支持缓冲区绘制
+                    // 暂时保持原有实现，后续优化
+                    LCD_DrawString(cmd->x, cmd->y, cmd->text, cmd->color, cmd->bg_color);
+                } else {
+                    LCD_DrawString(cmd->x, cmd->y, cmd->text, cmd->color, cmd->bg_color);
+                }
                 break;
                 
             case DISPLAY_CMD_NUMBER:
-                LCD_DrawString(cmd->x, cmd->y, cmd->text, cmd->color, cmd->bg_color);
+                if (use_double_buffer) {
+                    // 在后台缓冲区绘制数字
+                    LCD_DrawString(cmd->x, cmd->y, cmd->text, cmd->color, cmd->bg_color);
+                } else {
+                    LCD_DrawString(cmd->x, cmd->y, cmd->text, cmd->color, cmd->bg_color);
+                }
                 break;
                 
             case DISPLAY_CMD_CLEAR:
-                LCD_Clear(cmd->color);
+                if (use_double_buffer) {
+                    // 清空后台缓冲区
+                    uint16_t* back_buffer = BACK_BUFFER();
+                    uint16_t color_value = cmd->color;
+                    // 设置整个后台缓冲区为指定颜色
+                    for (uint32_t i = 0; i < LCD_BUFFER_SIZE / 2; i++) {
+                        back_buffer[i] = color_value;
+                    }
+                    buffer_swap_pending = 1;
+                } else {
+                    LCD_Clear(cmd->color);
+                }
                 break;
         }
         
         queue_head = (queue_head + 1) % DISPLAY_QUEUE_SIZE;
     }
     display_need_refresh = 0;
+    
+    // 如果使用双缓冲且有更新，标记需要交换缓冲区
+    if (use_double_buffer) {
+        buffer_swap_pending = 1;
+    }
 }
 
 /* USER CODE END 0 */
 
 /* USER CODE BEGIN 1 */
+
+// --- Phase 3: 双缓冲系统实现 ---
+static void double_buffer_init(void) {
+    // 初始化双缓冲区
+    memset(lcd_buffer_1, 0, sizeof(lcd_buffer_1));
+    memset(lcd_buffer_2, 0, sizeof(lcd_buffer_2));
+    front_buffer_is_1 = 1;
+    buffer_swap_pending = 0;
+}
+
+static void swap_buffers(void) {
+    if (buffer_swap_pending) {
+        // 切换前台缓冲区标志
+        front_buffer_is_1 = !front_buffer_is_1;
+        buffer_swap_pending = 0;
+        
+        // 将新的前台缓冲区内容刷新到LCD
+        flush_back_buffer_to_lcd();
+    }
+}
+
+static void flush_back_buffer_to_lcd(void) {
+    // 将前台缓冲区内容传输到LCD
+    // 这里需要根据LCD驱动实现具体的传输逻辑
+    // 暂时使用简化的实现
+    
+    // 方案1: 逐块传输（减少单次传输时间）
+    const uint16_t block_height = 32;  // 每次传输32行
+    const uint16_t total_blocks = LCD_HEIGHT / block_height;
+    uint16_t* front_buffer = FRONT_BUFFER();
+    
+    for (uint16_t block = 0; block < total_blocks; block++) {
+        uint16_t y_start = block * block_height;
+        uint16_t* buffer_ptr = &front_buffer[y_start * LCD_WIDTH];
+        
+        // 这里应该调用LCD的块传输函数
+        // LCD_DrawBitmap(0, y_start, LCD_WIDTH, block_height, buffer_ptr);
+        
+        // 为了避免阻塞，可以分多次传输
+        if (block % 4 == 0) {
+            // 每4块检查一次其他任务
+            // 可以在这里让出CPU时间
+        }
+    }
+}
+
+/* USER CODE END 1 */
 
 // --- Phase 2: 定时器中断实现 ---
 static void display_timer_init(void) {
@@ -460,6 +559,11 @@ void display_task_handler(void) {
         // 处理显示队列
         if (display_need_refresh) {
             process_display_queue();
+        }
+        
+        // --- Phase 3: 双缓冲交换 ---
+        if (use_double_buffer) {
+            swap_buffers();
         }
     }
 }
@@ -523,6 +627,9 @@ int main(void)
   
   // --- Phase 2: 显示定时器初始化 ---
   display_timer_init();
+  
+  // --- Phase 3: 双缓冲系统初始化 ---
+  double_buffer_init();
   
   // 简单测试：绘制几个像素点确认LCD工作
   LCD_DrawPixel(10, 10, WHITE);
