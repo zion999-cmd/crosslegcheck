@@ -5,6 +5,7 @@
 #include "model_labels.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdint.h>
 
 // 外部声明蓝牙打印函数
 extern void bluetooth_printf(const char *format, ...);
@@ -29,6 +30,20 @@ static char debug_buffer[DEBUG_BUFFER_SIZE];  // 统一输出避免串口阻塞
 int predict_posture_svm(float sensor_values[INPUT_SIZE]) {
     char debug_buffer[512];
     int len = 0;
+
+    // 检查所有传感器是否都为0
+    uint8_t all_zero = 1;
+    for(int i = 0; i < INPUT_SIZE; i++) {
+        if(sensor_values[i] != 0.0f) {
+            all_zero = 0;
+            break;
+        }
+    }
+    if(all_zero) {
+        if (DEBUG)
+            bluetooth_printf("All sensors zero -> returning normal\n");
+        return LABEL_NORMAL;
+    }
 
     float x_scaled[INPUT_SIZE];
     float x_pca[PCA_SIZE];
@@ -68,6 +83,20 @@ int predict_posture_svm(float sensor_values[INPUT_SIZE]) {
 // 输入：sensor_values[12]
 // 输出：类别索引 0:left 1:normal 2:right
 int predict_posture_stm32(const float sensor_data[12]) {
+    // 检查所有传感器是否都为0
+    uint8_t all_zero = 1;
+    for (int i = 0; i < 12; i++) {
+        if(sensor_data[i] != 0.0f) {
+            all_zero = 0;
+            break;
+        }
+    }
+    if(all_zero) {
+        if (DEBUG)
+            bluetooth_printf("All sensors zero -> returning normal\n");
+        return LABEL_NORMAL;
+    }
+
     float x_scaled[12];
     float x_pca[6];
     float decision[3];

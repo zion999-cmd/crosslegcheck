@@ -10,6 +10,9 @@ import numpy as np
 import os
 from sklearn.model_selection import train_test_split
 
+
+testSet = 200    # 每个标签测试集数量
+
 def process_sensor_data():
     """处理传感器数据"""
     print("🔄 开始处理12传感器数据集...")
@@ -65,8 +68,8 @@ def process_sensor_data():
         label_data_shuffled = label_data.sample(frac=1, random_state=42).reset_index(drop=True)
         
         # 取前3000条作为测试集，其余作为训练集
-        test_subset = label_data_shuffled.head(3000)
-        train_subset = label_data_shuffled.tail(len(label_data_shuffled) - 3000)
+        test_subset = label_data_shuffled.head(testSet)
+        train_subset = label_data_shuffled.tail(len(label_data_shuffled) - testSet)
         
         test_data.append(test_subset)
         train_data.append(train_subset)

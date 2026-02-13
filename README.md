@@ -238,3 +238,42 @@ Accuracy: 0.93
 训练轻量版 MLP（方便移植 TinyML）；
 
 采集更多用户样本，验证泛化能力。
+---
+
+## 🔧 VSCode 环境配置
+
+### 设置 VSCode 使用 conda crosslegcheck 环境
+
+**方法1: 通过命令面板（推荐）**
+1. 按 `Cmd+Shift+P` 打开命令面板
+2. 输入并选择 `Python: Select Interpreter`
+3. 在弹出的列表中选择 `conda: crosslegcheck` 环境
+4. 如果看不到，点击 `Enter interpreter path...` -> `Find...` 手动查找
+
+**方法2: 通过状态栏**
+1. 点击 VSCode 窗口底部右下角的 Python 版本号
+2. 在弹出的列表中选择 `conda: crosslegcheck` 环境
+
+**方法3: 通过 `.vscode/settings.json`（推荐团队协作）**
+
+在项目根目录创建 `.vscode/settings.json` 文件：
+
+```json
+{
+    "python.defaultInterpreterPath": "/Users/lancy/Documents/crosslegcheck",
+    "python.terminal.activateEnvironment": true,
+    "python.terminal.activateEnvInCurrentTerminal": true
+}
+```
+
+**查找 conda 环境路径：**
+```bash
+conda env list  # 查看所有环境
+conda info --envs  # 查看环境详细路径
+which python  # 在激活的环境下查看 Python 路径
+```
+
+**验证配置：**
+1. 打开任意 Python 文件
+2. 查看 VSCode 底部状态栏，应该显示 `Python 3.x.x ('crosslegcheck')`
+3. 在 VSCode 终端运行代码，应该使用正确的环境

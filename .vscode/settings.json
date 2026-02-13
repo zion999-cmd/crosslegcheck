@@ -1,8 +1,8 @@
 {
-    "files.associations": {
-        "*.ejs": "html",
-        "*.backup": "cpp",
-        "usb_host.h": "c",
-        "stm32h7xx.h": "c"
-    }
+    "python.defaultInterpreterPath": "/usr/local/Caskroom/miniconda/base/envs/crosslegcheck/bin/python",
+    "python.terminal.activateEnvironment": true,
+    "python.terminal.activateEnvInCurrentTerminal": true,
+    "python.linting.enabled": true,
+    "python.linting.pylintEnabled": false,
+    "python.formatting.provider": "black"
 }

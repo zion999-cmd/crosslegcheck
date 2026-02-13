@@ -143,6 +143,12 @@ static uint8_t prediction_in_progress = 0; // 预测进行中标志
 // 数据接收统计
 static uint32_t data_receive_count = 0; // 接收的数据条数
 
+// 保存上次的传感器数据（用于无新数据时继续检测）
+static uint32_t last_sensor_values[12] = {0};
+static uint8_t last_sensor_valid = 0;
+static uint32_t last_sensor_time = 0;
+#define SENSOR_TIMEOUT_MS 2000  // 2秒无数据超时
+
 // 坐姿预测显示函数 - 优化版本，不显示传感器值，只显示统计信息
 static int last_displayed_posture = -1;
 static uint32_t last_displayed_prediction_count = 0;
@@ -262,45 +268,66 @@ void fast_parse_usb_stream(void) {
 
 // --- 优化：解析最新帧为传感器数据 ---
 int parse_latest_frame_to_sensors(uint32_t sensor_values[]) {
-    if (!frame_ready) return 0;
-    frame_ready = 0; // consume
-    
-    char *p = latest_frame;
-    // 找第一个数字字符
-    while (*p && !((*p >= '0' && *p <= '9') || *p == '-' )) p++;
-    if (!*p) return 0;
-    
-    // 解析 up to 12 ints - 使用更高效的atoi实现
-    for (int i = 0; i < 12; ++i) {
-        // 快速整数解析：手动实现atoi
-        int sign = 1;
-        int val = 0;
-        if (*p == '-') { sign = -1; ++p; }
-        uint8_t any = 0;
-        while (*p >= '0' && *p <= '9') {
-            val = val * 10 + (*p - '0');
-            ++p;
-            any = 1;
+    uint32_t current_time = HAL_GetTick();
+
+    // 检查是否有新数据
+    if (frame_ready) {
+        frame_ready = 0; // consume
+
+        char *p = latest_frame;
+        // 找第一个数字字符
+        while (*p && !((*p >= '0' && *p <= '9') || *p == '-' )) p++;
+        if (!*p) return 0;
+
+        // 解析 up to 12 ints - 使用更高效的atoi实现
+        for (int i = 0; i < 12; ++i) {
+            // 快速整数解析：手动实现atoi
+            int sign = 1;
+            int val = 0;
+            if (*p == '-') { sign = -1; ++p; }
+            uint8_t any = 0;
+            while (*p >= '0' && *p <= '9') {
+                val = val * 10 + (*p - '0');
+                ++p;
+                any = 1;
+            }
+            if (!any) {
+                // 解析失败，恢复frame_ready以便下次重试
+                frame_ready = 1;
+                return 0;
+            }
+            sensor_values[i] = (uint32_t)(val * sign);
+            // 跳过分隔符
+            while (*p && (*p == ',' || *p == ' ' || *p == '\t')) ++p;
         }
-        if (!any) {
-            // 解析失败，恢复frame_ready以便下次重试
-            frame_ready = 1;
-            return 0; 
+
+        // 保存为上次有效的传感器数据
+        for (int i = 0; i < 12; i++) {
+            last_sensor_values[i] = sensor_values[i];
         }
-        sensor_values[i] = (uint32_t)(val * sign);
-        // 跳过分隔符
-        while (*p && (*p == ',' || *p == ' ' || *p == '\t')) ++p;
+        last_sensor_valid = 1;
+        last_sensor_time = current_time;
+
+        // 更新统计
+        last_line_time_ms = current_time;
+        data_receive_count++;
+        return 1;
+    } else if (last_sensor_valid && (current_time - last_sensor_time < SENSOR_TIMEOUT_MS)) {
+        // 没有新数据，但上次数据未超时，使用上次数据继续检测
+        for (int i = 0; i < 12; i++) {
+            sensor_values[i] = last_sensor_values[i];
+        }
+        return 1;
+    } else {
+        // 超时，重置为全0
+        for (int i = 0; i < 12; i++) {
+            sensor_values[i] = 0;
+        }
+        return 1;
     }
-    
-    // 更新统计
-    last_line_time_ms = HAL_GetTick();
-    data_receive_count++;
-    return 1;
 }
 
 void display_posture_prediction(void) {
-  char buf[32];
-  
   // 首次初始化时生成固定部分命令
   if (!display_initialized) {
     enqueue_clear_cmd(DARK_BLUE);
@@ -405,41 +432,42 @@ void posture_alert_update(int current_posture) {
 
 void posture_alert_handler(void) {
     uint32_t current_time = HAL_GetTick();
-    
+
     if (posture_stats.total_count >= MIN_SAMPLES) {
-        float abnormal_ratio = (float)(posture_stats.left_count + posture_stats.right_count) / posture_stats.total_count;
-        
-        if (abnormal_ratio >= ALERT_THRESHOLD) {
+        float normal_ratio = (float)posture_stats.normal_count / posture_stats.total_count;
+
+        if (normal_ratio >= ALERT_THRESHOLD) {
+            // normal比例达到90%，触发震动和LED
             if (!alert_active) {
                 alert_active = 1;
                 vibration_control(1);
                 led_alert_control(1);
-                bluetooth_printf("ALERT: Abnormal posture detected (%.1f%%)", abnormal_ratio * 100);
+                bluetooth_printf("ALERT: Normal posture detected (%.1f%%)", normal_ratio * 100);
             }
-            continuous_normal_start = 0;  // 重置正常计时
+            continuous_normal_start = 0;  // 重置异常计时
         } else {
-            // 开始连续正常计时
+            // 开始连续异常计时（left或right）
             if (continuous_normal_start == 0) {
                 continuous_normal_start = current_time;
             } else if (current_time - continuous_normal_start >= RECOVERY_DELAY_MS) {
-                // 连续正常2秒，关闭警报
+                // 连续left或right超过2秒，关闭警报
                 if (alert_active) {
                     alert_active = 0;
                     vibration_control(0);
                     led_alert_control(0);
-                    bluetooth_printf("ALERT: Posture normalized");
+                    bluetooth_printf("ALERT: Posture abnormal");
                 }
                 continuous_normal_start = 0;
             }
         }
     }
-    
+
     // 调试输出统计信息
     if (debug_enabled && posture_stats.total_count % 20 == 0 && posture_stats.total_count > 0) {
-        float abnormal_ratio = (float)(posture_stats.left_count + posture_stats.right_count) / posture_stats.total_count;
-        bluetooth_printf("Stats: Total=%d, L=%d, R=%d, N=%d, Ratio=%.1f%%", 
-            posture_stats.total_count, posture_stats.left_count, posture_stats.right_count, 
-            posture_stats.normal_count, abnormal_ratio * 100);
+        float normal_ratio = (float)posture_stats.normal_count / posture_stats.total_count;
+        bluetooth_printf("Stats: Total=%d, L=%d, R=%d, N=%d, Normal=%.1f%%",
+            posture_stats.total_count, posture_stats.left_count, posture_stats.right_count,
+            posture_stats.normal_count, normal_ratio * 100);
     }
 }
 
@@ -594,19 +622,15 @@ static void flush_back_buffer_to_lcd(void) {
     // 将前台缓冲区内容传输到LCD
     // 这里需要根据LCD驱动实现具体的传输逻辑
     // 暂时使用简化的实现
-    
+
     // 方案1: 逐块传输（减少单次传输时间）
     const uint16_t block_height = 32;  // 每次传输32行
     const uint16_t total_blocks = LCD_HEIGHT / block_height;
-    uint16_t* front_buffer = FRONT_BUFFER();
-    
+
     for (uint16_t block = 0; block < total_blocks; block++) {
-        uint16_t y_start = block * block_height;
-        uint16_t* buffer_ptr = &front_buffer[y_start * LCD_WIDTH];
-        
         // 这里应该调用LCD的块传输函数
-        // LCD_DrawBitmap(0, y_start, LCD_WIDTH, block_height, buffer_ptr);
-        
+        // LCD_DrawBitmap(0, block * block_height, LCD_WIDTH, block_height, &FRONT_BUFFER()[block * block_height * LCD_WIDTH]);
+
         // 为了避免阻塞，可以分多次传输
         if (block % 4 == 0) {
             // 每4块检查一次其他任务

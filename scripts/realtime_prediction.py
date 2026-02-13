@@ -19,7 +19,7 @@ import argparse
 class FastRealtimePosturePredictor:
     """高速实时坐姿预测器"""
     
-    def __init__(self, port='/dev/cu.usbmodem142301', save_data=False):
+    def __init__(self, port='/dev/cu.usbmodem144301', save_data=False):
         """初始化预测器"""
         self.port = port
         self.serial_conn = None
@@ -109,25 +109,29 @@ class FastRealtimePosturePredictor:
         """预测坐姿"""
         if not self.models_loaded or sensor_data is None:
             return None
-            
+
         try:
             # 数据验证
             if len(sensor_data) != 12:
                 return None
-                
+
+            # 如果所有传感器数据都为0，直接返回normal（无人坐）
+            if all(s == 0 for s in sensor_data):
+                return "normal"
+
             # 转换为numpy数组
             sensor_array = np.array(sensor_data).reshape(1, -12)
-            
+
             # 预处理
             sensor_scaled = self.scaler.transform(sensor_array)
             sensor_pca = self.pca.transform(sensor_scaled)
-            
+
             # 预测
             pred_encoded = self.clf.predict(sensor_pca)
             prediction = self.label_encoder.inverse_transform(pred_encoded)
-            
+
             return prediction[0]
-            
+
         except Exception as e:
             return None
     
@@ -311,8 +315,8 @@ def main():
     """主函数"""
     # 解析命令行参数
     parser = argparse.ArgumentParser(description="12传感器高速实时坐姿预测系统")
-    parser.add_argument("--port", default="/dev/cu.usbmodem142301", 
-                       help="传感器串口地址 (默认: /dev/cu.usbmodem142301)")
+    parser.add_argument("--port", default="/dev/cu.usbmodem144301", 
+                       help="传感器串口地址 (默认: /dev/cu.usbmodem144301)")
     parser.add_argument("--save", action="store_true", 
                        help="保存预测数据和标签到CSV文件")
     

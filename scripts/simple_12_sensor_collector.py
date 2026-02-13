@@ -8,7 +8,7 @@ import os
 import threading
 from datetime import datetime
 
-PORT = "/dev/cu.usbmodem142301"
+PORT = "/dev/cu.usbmodem144301"
 BAUD = 9600
 
 sensor_data = None
